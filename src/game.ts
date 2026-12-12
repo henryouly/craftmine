@@ -6,6 +6,7 @@ import { ChunkManager } from './voxel/chunks';
 import { PlayerController } from './player/controls';
 import { HALF_WIDTH, PLAYER_HEIGHT } from './player/physics';
 import { raycastVoxel } from './player/raycast';
+import { createViewModel, type ViewModel } from './player/viewmodel';
 import { initHotbar } from './ui/hotbar';
 import { initHud } from './ui/hud';
 import { initMenu } from './ui/menu';
@@ -39,6 +40,7 @@ export interface World {
   material: THREE.Material;
   seed: number;
   player: PlayerController;
+  viewmodel: ViewModel;
   /** Block id placed by RMB. Hotbar wiring (Task 9) mutates this. */
   selectedBlock: number;
   /** Regenerate terrain from a seed, rebuild chunks, respawn the player. */
@@ -63,7 +65,10 @@ export function setSensitivity(s: number): void {
 
 /** Hotbar wiring (Task 9): set the active block id for RMB placement. */
 export function setSelectedBlock(id: number): void {
-  if (world) world.selectedBlock = id;
+  if (world) {
+    world.selectedBlock = id;
+    world.viewmodel.setSelectedBlock(id);
+  }
 }
 
 if (typeof window !== 'undefined') {
@@ -150,6 +155,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.autoClear = false;
 
   const atlas = await loadAtlasTexture();
   const material = new THREE.MeshLambertMaterial({
@@ -216,6 +222,9 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   // Visible sun + moon sprites and night stars.
   const sky = createSky(scene);
 
+  // First-person viewmodel (3D pickaxe + selected hotbar block) rendered in an overlay pass.
+  const viewmodel = createViewModel(material, window.innerWidth / window.innerHeight);
+
   const w: World = {
     scene,
     camera,
@@ -225,6 +234,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     material,
     seed,
     player,
+    viewmodel,
     selectedBlock: 1,
     getTime: () => timeOfDay,
     setTime: (t: number) => {
@@ -318,6 +328,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
 
   /** LMB: remove the targeted block unless bedrock or the y==0 floor. */
   function doBreak(): void {
+    viewmodel.triggerBreakSwing();
     const hit = aimHit();
     if (!hit) return;
     if (hit.y === 0) return;
@@ -337,6 +348,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     const p = player.pos;
     if (placeIntersectsPlayer(tx, ty, tz, p.x, p.y, p.z)) return;
     store.set(tx, ty, tz, w.selectedBlock);
+    viewmodel.triggerPlaceSwing();
   }
 
   const held = new Set<number>();
@@ -367,6 +379,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    viewmodel.resize(window.innerWidth, window.innerHeight);
   });
 
   const debugEl = document.getElementById('debug');
@@ -435,11 +448,16 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       bg.setRGB(s.sky[0] / 255, s.sky[1] / 255, s.sky[2] / 255);
       fog.color.copy(bg);
       sky.update(timeOfDay);
+      viewmodel.setLighting(s.sunColor, s.sunIntensity, s.hemiIntensity);
     }
 
     // Apply any pending chunk remeshes (no-ops until edits exist).
     chunks.rebuildDirty();
+    viewmodel.update(dt, player.walkBob);
+    renderer.clear();
     renderer.render(scene, camera);
+    renderer.clearDepth();
+    renderer.render(viewmodel.scene, viewmodel.camera);
 
     frames++;
     if (now - lastFpsT >= 500) {

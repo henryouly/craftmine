@@ -11,6 +11,12 @@ import {
   WALK_SPEED,
   collide,
 } from './physics';
+import {
+  createWalkBobState,
+  sampleCameraBob,
+  stepWalkBob,
+  type WalkBobState,
+} from './viewmodel';
 
 export class PlayerController {
   pos = new THREE.Vector3();
@@ -20,6 +26,7 @@ export class PlayerController {
   onGround = false;
   fly = false;
   sensitivity = 0.0025;
+  walkBob: WalkBobState = createWalkBobState();
   private keys = new Set<string>();
 
   constructor(
@@ -99,17 +106,29 @@ export class PlayerController {
         if (k.has('Space') && this.onGround) this.vel.y = JUMP_VELOCITY;
       }
 
+      const prevX = this.pos.x;
+      const prevZ = this.pos.z;
       const r = collide(this.store, this.pos, this.vel, dt);
       this.pos.set(r.pos.x, r.pos.y, r.pos.z);
       this.vel.set(r.vel.x, r.vel.y, r.vel.z);
       this.onGround = r.onGround;
+
+      const movedSpeed = Math.hypot(this.pos.x - prevX, this.pos.z - prevZ) / dt;
+      stepWalkBob(this.walkBob, movedSpeed, this.onGround, this.fly, dt);
     }
     this.applyCamera();
   }
 
   private applyCamera(): void {
-    this.camera.position.set(this.pos.x, this.pos.y + EYE_HEIGHT, this.pos.z);
+    const bob = sampleCameraBob(this.walkBob);
+    const cos = Math.cos(this.yaw);
+    const sin = Math.sin(this.yaw);
+    this.camera.position.set(
+      this.pos.x + cos * bob.x,
+      this.pos.y + EYE_HEIGHT + bob.y,
+      this.pos.z - sin * bob.x,
+    );
     this.camera.rotation.order = 'YXZ';
-    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    this.camera.rotation.set(this.pitch, this.yaw, bob.roll);
   }
 }
