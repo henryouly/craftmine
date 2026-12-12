@@ -1,0 +1,692 @@
+#!/usr/bin/env node
+/**
+ * verify-craftmine: zero-dependency Node 22 + Chrome CDP harness for Craftmine.
+ *
+ * Subcommands:
+ *   launch [--mode dev|preview] [--port <port>] [--run-dir <dir>]
+ *   doctor [--run-dir <dir>]
+ *   browser <snapshot|screenshot|click|fill|press|hold|upload|reload|storage|set-storage> [flags]
+ *   cleanup [--run-dir <dir>]
+ */
+
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '../../../..');
+const CURRENT_RUN_FILE = path.join(os.tmpdir(), 'craftmine-verify-current.json');
+
+const DEBUG_REGEX = /^\d+ fps \| -?\d+\.\d+ -?\d+\.\d+ -?\d+\.\d+ \| [☀☾] \d{2}:\d{2}$/;
+
+const KEY_DEFS = {
+  KeyW: { key: 'w', code: 'KeyW', keyCode: 87 },
+  KeyA: { key: 'a', code: 'KeyA', keyCode: 65 },
+  KeyS: { key: 's', code: 'KeyS', keyCode: 83 },
+  KeyD: { key: 'd', code: 'KeyD', keyCode: 68 },
+  KeyF: { key: 'f', code: 'KeyF', keyCode: 70 },
+  KeyH: { key: 'h', code: 'KeyH', keyCode: 72 },
+  Space: { key: ' ', code: 'Space', keyCode: 32 },
+  ShiftLeft: { key: 'Shift', code: 'ShiftLeft', keyCode: 16 },
+  ControlLeft: { key: 'Control', code: 'ControlLeft', keyCode: 17 },
+  Escape: { key: 'Escape', code: 'Escape', keyCode: 27 },
+  Digit1: { key: '1', code: 'Digit1', keyCode: 49 },
+  Digit2: { key: '2', code: 'Digit2', keyCode: 50 },
+  Digit3: { key: '3', code: 'Digit3', keyCode: 51 },
+  Digit4: { key: '4', code: 'Digit4', keyCode: 52 },
+  Digit5: { key: '5', code: 'Digit5', keyCode: 53 },
+  Digit6: { key: '6', code: 'Digit6', keyCode: 54 },
+  Digit7: { key: '7', code: 'Digit7', keyCode: 55 },
+  Digit8: { key: '8', code: 'Digit8', keyCode: 56 },
+  Digit9: { key: '9', code: 'Digit9', keyCode: 57 },
+};
+
+function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--')) {
+        flags[key] = next;
+        i++;
+      } else {
+        flags[key] = true;
+      }
+    } else {
+      positionals.push(a);
+    }
+  }
+  return { positionals, flags };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+function findChromeBinary() {
+  const candidates = [
+    process.env.CHROME_BIN,
+    '/opt/google/chrome/google-chrome',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  throw new Error(
+    'No Chrome/Chromium binary found. Set CHROME_BIN to a valid Chrome/Chromium executable.',
+  );
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveRunDir(flags) {
+  if (flags['run-dir']) return path.resolve(String(flags['run-dir']));
+  if (process.env.CRAFTMINE_VERIFY_DIR) return path.resolve(process.env.CRAFTMINE_VERIFY_DIR);
+  if (fs.existsSync(CURRENT_RUN_FILE)) {
+    const data = JSON.parse(fs.readFileSync(CURRENT_RUN_FILE, 'utf8'));
+    if (data.runDir) return data.runDir;
+  }
+  throw new Error('No active run found. Run `verify-craftmine launch` first or pass --run-dir.');
+}
+
+function loadManifest(flags) {
+  const runDir = resolveRunDir(flags);
+  const manifestPath = path.join(runDir, 'manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    throw new Error(`Manifest not found at ${manifestPath}`);
+  }
+  return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+}
+
+async function waitForHttpOk(url, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return true;
+    } catch {
+      // retry
+    }
+    await sleep(150);
+  }
+  throw new Error(`Timed out waiting for HTTP 200 at ${url}`);
+}
+
+async function getPageWsUrl(cdpPort, targetUrlPrefix, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
+      if (res.ok) {
+        const targets = await res.json();
+        const page =
+          targets.find(
+            (t) =>
+              t.type === 'page' &&
+              t.webSocketDebuggerUrl &&
+              (!targetUrlPrefix || String(t.url).startsWith(targetUrlPrefix)),
+          ) || targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (page) return page.webSocketDebuggerUrl;
+      }
+    } catch {
+      // retry
+    }
+    await sleep(150);
+  }
+  throw new Error(`Timed out waiting for Chrome CDP page target on port ${cdpPort}`);
+}
+
+class CDPClient {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    ws.addEventListener('message', (evt) => {
+      const msg = JSON.parse(String(evt.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(`CDP error ${msg.error.code}: ${msg.error.message}`));
+        else resolve(msg.result);
+      }
+    });
+  }
+
+  static async connect(wsUrl) {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      const onOpen = () => {
+        ws.removeEventListener('error', onErr);
+        resolve();
+      };
+      const onErr = (err) => {
+        ws.removeEventListener('open', onOpen);
+        reject(err instanceof Error ? err : new Error('WebSocket connect failed'));
+      };
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onErr, { once: true });
+    });
+    return new CDPClient(ws);
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evalJson(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression: `JSON.stringify((() => { ${expression} })())`,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(
+        `Page eval failed: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`,
+      );
+    }
+    const val = res.result?.value;
+    return val === undefined ? undefined : JSON.parse(val);
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function withCDP(manifest, fn) {
+  const wsUrl = await getPageWsUrl(manifest.cdpPort, manifest.url);
+  const client = await CDPClient.connect(wsUrl);
+  try {
+    return await fn(client);
+  } finally {
+    client.close();
+  }
+}
+
+async function readPageState(client) {
+  return client.evalJson(`
+    const startOverlay = document.getElementById('startOverlay');
+    const pauseOverlay = document.getElementById('pauseOverlay');
+    const help = document.getElementById('help');
+    const debug = document.getElementById('debug');
+    const startError = document.getElementById('startError');
+    const canvas = document.getElementById('game');
+    const slots = Array.from(document.querySelectorAll('#hotbar .slot'));
+    const selected = slots.find((s) => s.classList.contains('selected'));
+    const storageKeys = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k) storageKeys.push(k);
+      }
+    } catch {}
+    return {
+      url: location.href,
+      title: document.title,
+      startOverlayHidden: startOverlay ? startOverlay.classList.contains('hidden') : null,
+      pauseOverlayHidden: pauseOverlay ? pauseOverlay.classList.contains('hidden') : null,
+      helpHidden: help ? help.classList.contains('hidden') : null,
+      startError: startError ? startError.textContent : null,
+      debugText: debug ? (debug.textContent || '').trim() : '',
+      hotbarSlotCount: slots.length,
+      selectedBlock: selected ? Number(selected.dataset.block) : null,
+      pointerLocked: document.pointerLockElement === canvas,
+      canvasSize: canvas ? { width: canvas.width, height: canvas.height } : null,
+      storageKeys: storageKeys.sort(),
+    };
+  `);
+}
+
+async function waitForOperationalReady(client, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  let lastState = null;
+  while (Date.now() < deadline) {
+    try {
+      const state = await readPageState(client);
+      lastState = state;
+      if (state.startError) {
+        throw new Error(`Craftmine WebGL startup error: ${state.startError}`);
+      }
+      if (state.hotbarSlotCount === 9 && DEBUG_REGEX.test(state.debugText)) {
+        return state;
+      }
+    } catch (err) {
+      if (String(err.message).includes('Craftmine WebGL startup error')) throw err;
+    }
+    await sleep(200);
+  }
+  throw new Error(
+    `Craftmine did not reach operational readiness within ${timeoutMs}ms. Last state: ${JSON.stringify(lastState)}`,
+  );
+}
+
+function ensureParentDir(filePath) {
+  fs.mkdirSync(path.dirname(path.resolve(filePath)), { recursive: true });
+}
+
+async function cmdLaunch(flags) {
+  const mode = flags.mode === 'preview' ? 'preview' : 'dev';
+  const viteBin = path.join(REPO_ROOT, 'node_modules', '.bin', 'vite');
+  if (!fs.existsSync(viteBin)) {
+    throw new Error('Vite binary missing. Run `npm ci` in the repository root first.');
+  }
+  const chromeBin = findChromeBinary();
+
+  const vitePort = flags.port ? Number(flags.port) : await getFreePort();
+  const cdpPort = await getFreePort();
+  const runDir = flags['run-dir']
+    ? path.resolve(String(flags['run-dir']))
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'craftmine-verify-'));
+  const userDataDir = path.join(runDir, 'chrome-profile');
+  fs.mkdirSync(userDataDir, { recursive: true });
+
+  const viteLogPath = path.join(runDir, 'vite.log');
+  const chromeLogPath = path.join(runDir, 'chrome.log');
+  const viteOut = fs.openSync(viteLogPath, 'a');
+  const chromeOut = fs.openSync(chromeLogPath, 'a');
+
+  const viteArgs =
+    mode === 'preview'
+      ? ['preview', '--host', '127.0.0.1', '--port', String(vitePort), '--strictPort']
+      : ['--host', '127.0.0.1', '--port', String(vitePort), '--strictPort'];
+
+  const viteProc = spawn(viteBin, viteArgs, {
+    cwd: REPO_ROOT,
+    detached: true,
+    stdio: ['ignore', viteOut, viteOut],
+  });
+  viteProc.unref();
+
+  const url = `http://127.0.0.1:${vitePort}/`;
+  const pidsPath = path.join(runDir, '.pids');
+  fs.writeFileSync(pidsPath, `${viteProc.pid}\n`, 'utf8');
+
+  let chromeProc = null;
+  try {
+    await waitForHttpOk(url, 15000);
+
+    const chromeArgs = [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu-sandbox',
+      '--disable-dev-shm-usage',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-webgl',
+      '--ignore-gpu-blocklist',
+      '--window-size=1280,720',
+      `--remote-debugging-port=${cdpPort}`,
+      `--user-data-dir=${userDataDir}`,
+      url,
+    ];
+    chromeProc = spawn(chromeBin, chromeArgs, {
+      cwd: REPO_ROOT,
+      detached: true,
+      stdio: ['ignore', chromeOut, chromeOut],
+    });
+    chromeProc.unref();
+
+    fs.writeFileSync(pidsPath, `${viteProc.pid}\n${chromeProc.pid}\n`, 'utf8');
+
+    const manifest = {
+      runDir,
+      url,
+      mode,
+      vitePort,
+      cdpPort,
+      vitePid: viteProc.pid,
+      chromePid: chromeProc.pid,
+      userDataDir,
+      viteLogPath,
+      chromeLogPath,
+      startedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(path.join(runDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    fs.writeFileSync(CURRENT_RUN_FILE, JSON.stringify({ runDir }, null, 2));
+
+    const readyState = await withCDP(manifest, (client) => waitForOperationalReady(client, 20000));
+    console.log(JSON.stringify({ status: 'ready', manifest, state: readyState }, null, 2));
+  } catch (err) {
+    // Clean up any spawned processes on launch failure
+    for (const pid of [chromeProc?.pid, viteProc.pid].filter(Boolean)) {
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  } finally {
+    fs.closeSync(viteOut);
+    fs.closeSync(chromeOut);
+  }
+}
+
+async function cmdDoctor(flags) {
+  const manifest = loadManifest(flags);
+  const viteAlive = isPidAlive(manifest.vitePid);
+  const chromeAlive = isPidAlive(manifest.chromePid);
+  let httpOk = false;
+  try {
+    const res = await fetch(manifest.url);
+    httpOk = res.ok;
+  } catch {
+    httpOk = false;
+  }
+
+  let state = null;
+  let cdpOk = false;
+  let error = null;
+  if (chromeAlive && httpOk) {
+    try {
+      state = await withCDP(manifest, (client) => readPageState(client));
+      cdpOk = true;
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
+  const healthy =
+    viteAlive &&
+    chromeAlive &&
+    httpOk &&
+    cdpOk &&
+    state !== null &&
+    !state.startError &&
+    state.hotbarSlotCount === 9 &&
+    DEBUG_REGEX.test(state.debugText);
+
+  const report = {
+    healthy,
+    runDir: manifest.runDir,
+    url: manifest.url,
+    mode: manifest.mode,
+    checks: {
+      viteAlive,
+      chromeAlive,
+      httpOk,
+      cdpOk,
+      webglOk: state ? !state.startError : false,
+      hotbarReady: state ? state.hotbarSlotCount === 9 : false,
+      debugTicking: state ? DEBUG_REGEX.test(state.debugText) : false,
+    },
+    state,
+    error,
+  };
+  console.log(JSON.stringify(report, null, 2));
+  if (!healthy) process.exit(1);
+}
+
+async function cmdBrowser(sub, flags) {
+  const manifest = loadManifest(flags);
+  await withCDP(manifest, async (client) => {
+    switch (sub) {
+      case 'snapshot': {
+        const state = await readPageState(client);
+        const out = JSON.stringify(state, null, 2);
+        if (flags.path) {
+          ensureParentDir(flags.path);
+          fs.writeFileSync(flags.path, out + '\n', 'utf8');
+        }
+        console.log(out);
+        break;
+      }
+      case 'screenshot': {
+        if (!flags.path) throw new Error('screenshot requires --path <file>');
+        await client.send('Page.enable');
+        const { data } = await client.send('Page.captureScreenshot', { format: 'png' });
+        ensureParentDir(flags.path);
+        fs.writeFileSync(flags.path, Buffer.from(data, 'base64'));
+        console.log(JSON.stringify({ screenshot: path.resolve(flags.path), bytes: Buffer.from(data, 'base64').length }));
+        break;
+      }
+      case 'click': {
+        const selector = flags.selector;
+        if (!selector) throw new Error('click requires --selector <css>');
+        const box = await client.evalJson(`
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) return { hidden: true };
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        `);
+        if (!box) throw new Error(`Element not found: ${selector}`);
+        if (box.hidden) throw new Error(`Element has zero size / is hidden: ${selector}`);
+        await client.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: box.x,
+          y: box.y,
+        });
+        await client.send('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x: box.x,
+          y: box.y,
+          button: 'left',
+          clickCount: 1,
+        });
+        await client.send('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: box.x,
+          y: box.y,
+          button: 'left',
+          clickCount: 1,
+        });
+        await sleep(100);
+        console.log(JSON.stringify({ clicked: selector, x: box.x, y: box.y }));
+        break;
+      }
+      case 'fill': {
+        const selector = flags.selector;
+        const value = flags.value ?? '';
+        if (!selector) throw new Error('fill requires --selector <css>');
+        const ok = await client.evalJson(`
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) return false;
+          el.focus();
+          el.value = ${JSON.stringify(String(value))};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        `);
+        if (!ok) throw new Error(`Element not found: ${selector}`);
+        console.log(JSON.stringify({ filled: selector, value: String(value) }));
+        break;
+      }
+      case 'press':
+      case 'hold': {
+        const code = flags.key;
+        if (!code) throw new Error(`${sub} requires --key <KeyCode>`);
+        const def = KEY_DEFS[code] || { key: code, code, keyCode: 0 };
+        const duration = sub === 'hold' ? Number(flags.ms ?? 500) : 40;
+        await client.send('Input.dispatchKeyEvent', {
+          type: 'rawKeyDown',
+          code: def.code,
+          key: def.key,
+          windowsVirtualKeyCode: def.keyCode,
+          nativeVirtualKeyCode: def.keyCode,
+        });
+        await sleep(duration);
+        await client.send('Input.dispatchKeyEvent', {
+          type: 'keyUp',
+          code: def.code,
+          key: def.key,
+          windowsVirtualKeyCode: def.keyCode,
+          nativeVirtualKeyCode: def.keyCode,
+        });
+        await sleep(80);
+        console.log(JSON.stringify({ action: sub, key: def.code, ms: duration }));
+        break;
+      }
+      case 'upload': {
+        const selector = flags.selector;
+        const filePath = flags.file;
+        if (!selector || !filePath) throw new Error('upload requires --selector <css> --file <path>');
+        const absFile = path.resolve(String(filePath));
+        if (!fs.existsSync(absFile)) throw new Error(`Upload file not found: ${absFile}`);
+        const { root } = await client.send('DOM.getDocument');
+        const { nodeId } = await client.send('DOM.querySelector', {
+          nodeId: root.nodeId,
+          selector,
+        });
+        if (!nodeId) throw new Error(`Upload input not found: ${selector}`);
+        await client.send('DOM.setFileInputFiles', { nodeId, files: [absFile] });
+        await sleep(200);
+        console.log(JSON.stringify({ uploaded: absFile, selector }));
+        break;
+      }
+      case 'reload': {
+        await client.send('Page.enable');
+        await client.send('Page.reload', { ignoreCache: false });
+        await sleep(500);
+        const state = await waitForOperationalReady(client, 15000);
+        console.log(JSON.stringify({ reloaded: true, state }, null, 2));
+        break;
+      }
+      case 'storage': {
+        const key = flags.key;
+        if (!key) throw new Error('storage requires --key <localStorageKey>');
+        const value = await client.evalJson(`return localStorage.getItem(${JSON.stringify(String(key))});`);
+        const out = JSON.stringify({ key, value }, null, 2);
+        if (flags.path) {
+          ensureParentDir(flags.path);
+          fs.writeFileSync(flags.path, out + '\n', 'utf8');
+        }
+        console.log(out);
+        break;
+      }
+      case 'set-storage': {
+        const key = flags.key;
+        const value = flags.value ?? '';
+        if (!key) throw new Error('set-storage requires --key <key> --value <val>');
+        await client.evalJson(
+          `localStorage.setItem(${JSON.stringify(String(key))}, ${JSON.stringify(String(value))}); return true;`,
+        );
+        console.log(JSON.stringify({ setStorage: key }));
+        break;
+      }
+      default:
+        throw new Error(`Unknown browser subcommand: ${sub}`);
+    }
+  });
+}
+
+async function cmdCleanup(flags) {
+  let runDir;
+  try {
+    runDir = resolveRunDir(flags);
+  } catch (err) {
+    console.log(JSON.stringify({ cleaned: false, reason: err.message }));
+    return;
+  }
+
+  const pidsPath = path.join(runDir, '.pids');
+  const killed = [];
+  if (fs.existsSync(pidsPath)) {
+    const pids = fs
+      .readFileSync(pidsPath, 'utf8')
+      .split(/\s+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    for (const pid of pids) {
+      if (isPidAlive(pid)) {
+        try {
+          process.kill(pid, 'SIGTERM');
+          killed.push(pid);
+        } catch {
+          // already gone
+        }
+      }
+    }
+    await sleep(600);
+    for (const pid of pids) {
+      if (isPidAlive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // already gone
+        }
+      }
+    }
+  }
+
+  // Only remove the disposable run directory, never docs/evidence or repo files.
+  if (runDir.startsWith(os.tmpdir()) && fs.existsSync(runDir)) {
+    fs.rmSync(runDir, { recursive: true, force: true });
+  }
+  if (fs.existsSync(CURRENT_RUN_FILE)) {
+    try {
+      const cur = JSON.parse(fs.readFileSync(CURRENT_RUN_FILE, 'utf8'));
+      if (cur.runDir === runDir) fs.rmSync(CURRENT_RUN_FILE, { force: true });
+    } catch {
+      fs.rmSync(CURRENT_RUN_FILE, { force: true });
+    }
+  }
+  console.log(JSON.stringify({ cleaned: true, runDir, killed }));
+}
+
+async function main() {
+  const { positionals, flags } = parseArgs(process.argv.slice(2));
+  const [cmd, sub] = positionals;
+  switch (cmd) {
+    case 'launch':
+      await cmdLaunch(flags);
+      break;
+    case 'doctor':
+      await cmdDoctor(flags);
+      break;
+    case 'browser':
+      await cmdBrowser(sub, flags);
+      break;
+    case 'cleanup':
+      await cmdCleanup(flags);
+      break;
+    default:
+      console.error(
+        'Usage: verify-craftmine <launch|doctor|browser <subcommand>|cleanup> [flags]',
+      );
+      process.exit(2);
+  }
+}
+
+main().catch((err) => {
+  console.error(err.stack || err.message || String(err));
+  process.exit(1);
+});
