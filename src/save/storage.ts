@@ -1,7 +1,11 @@
 /** Save system: localStorage diff snapshots + Export/Import JSON. */
 
 import { VoxelStore } from '../voxel/store';
-import { generate } from '../voxel/worldgen';
+import {
+  generateWorld,
+  isWorldPresetId,
+  type WorldPresetId,
+} from '../voxel/presets';
 
 export const SAVE_KEY = 'craftmine-v1';
 export const BACKUP_KEY = 'craftmine-bak';
@@ -12,6 +16,8 @@ export interface SaveData {
   diff: Record<string, number>;
   /** Day/night clock in [0,1). Optional for backward compatibility. */
   time?: number;
+  /** World preset id. Optional for backward compatibility (defaults to 'terrain'). */
+  preset?: WorldPresetId;
 }
 
 /** Byte-compare base vs edited; every differing cell becomes a diff entry. */
@@ -44,7 +50,12 @@ export function parseSave(text: string): SaveData | null {
     return null;
   }
   if (typeof raw !== 'object' || raw === null) return null;
-  const { seed, diff, time } = raw as { seed?: unknown; diff?: unknown; time?: unknown };
+  const { seed, diff, time, preset } = raw as {
+    seed?: unknown;
+    diff?: unknown;
+    time?: unknown;
+    preset?: unknown;
+  };
   if (typeof seed !== 'number' || !Number.isFinite(seed)) return null;
   if (typeof diff !== 'object' || diff === null) return null;
   const clean: Record<string, number> = {};
@@ -60,9 +71,15 @@ export function parseSave(text: string): SaveData | null {
     }
     cleanTime = time;
   }
-  return cleanTime === undefined
-    ? { seed: Math.floor(seed), diff: clean }
-    : { seed: Math.floor(seed), diff: clean, time: cleanTime };
+  let cleanPreset: WorldPresetId | undefined;
+  if (preset !== undefined) {
+    if (!isWorldPresetId(preset)) return null;
+    cleanPreset = preset;
+  }
+  const result: SaveData = { seed: Math.floor(seed), diff: clean };
+  if (cleanTime !== undefined) result.time = cleanTime;
+  if (cleanPreset !== undefined) result.preset = cleanPreset;
+  return result;
 }
 
 function storage(): Storage | null {
@@ -76,23 +93,23 @@ function storage(): Storage | null {
 
 /**
  * Persist the world. Diff is computed against `base` (a pristine
- * generate(seed) snapshot) when provided; otherwise a fresh generate(seed)
- * is used (~60ms, fine on a 1s debounce).
+ * generateWorld(preset, seed) snapshot) when provided; otherwise a fresh
+ * snapshot is generated (~60ms, fine on a 1s debounce).
  */
 export function saveGame(
   seed: number,
   edited: VoxelStore,
   base?: VoxelStore,
   time?: number,
+  preset?: WorldPresetId,
 ): void {
   const store = storage();
   if (!store) return;
   try {
-    const ref = base ?? generate(seed);
-    const data: SaveData =
-      time === undefined
-        ? { seed, diff: collectDiff(ref, edited) }
-        : { seed, diff: collectDiff(ref, edited), time };
+    const ref = base ?? generateWorld(preset ?? 'terrain', seed);
+    const data: SaveData = { seed, diff: collectDiff(ref, edited) };
+    if (time !== undefined) data.time = time;
+    if (preset !== undefined) data.preset = preset;
     store.setItem(SAVE_KEY, JSON.stringify(data));
   } catch {
     // Storage full/unavailable: game continues without persistence.

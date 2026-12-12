@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { loadAtlasTexture } from './voxel/atlas';
-import { generate } from './voxel/worldgen';
-import { HEIGHT, VoxelStore } from './voxel/store';
+import {
+  generateWorld,
+  getPresetSpawn,
+  type WorldPresetId,
+} from './voxel/presets';
+import { VoxelStore } from './voxel/store';
 import { ChunkManager } from './voxel/chunks';
 import { PlayerController } from './player/controls';
 import { HALF_WIDTH, PLAYER_HEIGHT } from './player/physics';
@@ -39,12 +43,13 @@ export interface World {
   chunks: ChunkManager;
   material: THREE.Material;
   seed: number;
+  preset: WorldPresetId;
   player: PlayerController;
   viewmodel: ViewModel;
   /** Block id placed by RMB. Hotbar wiring (Task 9) mutates this. */
   selectedBlock: number;
-  /** Regenerate terrain from a seed, rebuild chunks, respawn the player. */
-  regen: (seed: number) => void;
+  /** Regenerate terrain from a seed (and optional preset), rebuild chunks, respawn the player. */
+  regen: (seed: number, preset?: WorldPresetId) => void;
   /** Day/night clock controls (wired to the pause menu). */
   getTime: () => number;
   setTime: (t: number) => void;
@@ -118,14 +123,6 @@ export function placeIntersectsPlayer(
     pz + halfW,
   );
 }
-/** Top solid block at (x,z), or 0 if the column is empty. */
-function groundHeight(store: VoxelStore, x: number, z: number): number {
-  for (let y = HEIGHT - 1; y > 0; y--) {
-    if (store.isSolid(x, y, z)) return y;
-  }
-  return 0;
-}
-
 export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   const scene = new THREE.Scene();
   const bg = new THREE.Color(0x87ceeb);
@@ -167,13 +164,14 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
 
   const saved = loadGame();
   const seed = saved?.seed ?? 1337;
+  const preset: WorldPresetId = saved?.preset ?? 'terrain';
   // Day/night clock: resume saved time, otherwise start in the morning.
   let timeOfDay = normalizeTime(saved?.time ?? 0.1);
   let cyclePaused = false;
-  const store = generate(seed);
+  const store = generateWorld(preset, seed);
   // Pristine snapshot for diff-based saves. Edits only touch `store`,
   // so diffing against this stays correct between regens.
-  let base = generate(seed);
+  let base = generateWorld(preset, seed);
   if (saved) applyDiff(store, saved.diff);
   const chunks = new ChunkManager();
 
@@ -190,14 +188,15 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   }
   rewireChunks();
 
-  // FPS player spawned above the flattened center.
-  const h = groundHeight(store, 64, 64);
+  // FPS player spawned at the preset's landing point.
+  const initialSpawn = getPresetSpawn(preset, store);
   const player = new PlayerController(
     canvas,
     camera,
     store,
-    new THREE.Vector3(64.5, h + 2.5, 64.5),
+    new THREE.Vector3(initialSpawn.x, initialSpawn.y, initialSpawn.z),
   );
+  player.yaw = initialSpawn.yaw;
 
   canvas.addEventListener('click', () => {
     try {
@@ -225,6 +224,15 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   // First-person viewmodel (3D pickaxe + selected hotbar block) rendered in an overlay pass.
   const viewmodel = createViewModel(material, window.innerWidth / window.innerHeight);
 
+  function respawnForPreset(nextPreset: WorldPresetId): void {
+    const sp = getPresetSpawn(nextPreset, store);
+    player.pos.set(sp.x, sp.y, sp.z);
+    player.vel.set(0, 0, 0);
+    player.yaw = sp.yaw;
+    player.pitch = 0;
+    player.fly = false;
+  }
+
   const w: World = {
     scene,
     camera,
@@ -233,6 +241,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     chunks,
     material,
     seed,
+    preset,
     player,
     viewmodel,
     selectedBlock: 1,
@@ -243,27 +252,28 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     setCyclePaused: (paused: boolean) => {
       cyclePaused = paused;
     },
-    regen: (nextSeed: number) => {
-      const fresh = generate(nextSeed);
+    regen: (nextSeed: number, nextPreset?: WorldPresetId) => {
+      const targetPreset = nextPreset ?? w.preset;
+      const fresh = generateWorld(targetPreset, nextSeed);
       store.data.set(fresh.data);
       base = fresh;
       w.seed = nextSeed;
+      w.preset = targetPreset;
       rewireChunks();
-      const gh = groundHeight(store, 64, 64);
-      player.pos.set(64.5, gh + 2.5, 64.5);
-      player.vel.set(0, 0, 0);
-      saveGame(w.seed, store, base, timeOfDay);
+      respawnForPreset(targetPreset);
+      saveGame(w.seed, store, base, timeOfDay, w.preset);
       dirtySinceSave = false;
       lastSaveAt = performance.now();
     },
   };
 
   window.addEventListener('craftmine:export', () => {
-    saveGame(w.seed, store, base, timeOfDay);
+    saveGame(w.seed, store, base, timeOfDay, w.preset);
     dirtySinceSave = false;
     lastSaveAt = performance.now();
     const payload = JSON.stringify({
       seed: w.seed,
+      preset: w.preset,
       diff: collectDiff(base, store),
       time: timeOfDay,
     });
@@ -281,16 +291,16 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     const parsed = parseSave(text);
     if (!parsed) return;
     timeOfDay = normalizeTime(parsed.time ?? timeOfDay);
-    const fresh = generate(parsed.seed);
+    const nextPreset: WorldPresetId = parsed.preset ?? 'terrain';
+    const fresh = generateWorld(nextPreset, parsed.seed);
     store.data.set(fresh.data);
     applyDiff(store, parsed.diff);
     base = fresh;
     w.seed = parsed.seed;
+    w.preset = nextPreset;
     rewireChunks();
-    const gh = groundHeight(store, 64, 64);
-    player.pos.set(64.5, gh + 2.5, 64.5);
-    player.vel.set(0, 0, 0);
-    saveGame(w.seed, store, base, timeOfDay);
+    respawnForPreset(nextPreset);
+    saveGame(w.seed, store, base, timeOfDay, w.preset);
     dirtySinceSave = false;
     lastSaveAt = performance.now();
   }) as EventListener);
@@ -298,7 +308,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     const t = (e as CustomEvent<number>).detail;
     if (typeof t === 'number') {
       timeOfDay = normalizeTime(t);
-      saveGame(w.seed, store, base, timeOfDay);
+      saveGame(w.seed, store, base, timeOfDay, w.preset);
     }
   }) as EventListener);
   window.addEventListener('craftmine:toggle-cycle', ((e: Event) => {
@@ -306,7 +316,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     if (typeof paused === 'boolean') cyclePaused = paused;
   }) as EventListener);
   window.addEventListener('beforeunload', () => {
-    if (dirtySinceSave) saveGame(w.seed, store, base, timeOfDay);
+    if (dirtySinceSave) saveGame(w.seed, store, base, timeOfDay, w.preset);
   });
 
   initHotbar();
@@ -424,7 +434,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     // Debounced autosave: at most once per second, only after edits.
     // (Clock time is saved on set-time events, so the 1s loop skips it.)
     if (dirtySinceSave && now - lastSaveAt > 1000) {
-      saveGame(w.seed, store, base, timeOfDay);
+      saveGame(w.seed, store, base, timeOfDay, w.preset);
       dirtySinceSave = false;
       lastSaveAt = now;
     }

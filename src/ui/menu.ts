@@ -1,4 +1,5 @@
 import { setSensitivity, type World } from '../game';
+import { WORLD_PRESETS, isWorldPresetId, type WorldPresetId } from '../voxel/presets';
 
 export const SAVE_KEY = 'craftmine-v1';
 
@@ -16,11 +17,15 @@ function lockPointer(): void {
   }
 }
 
+function presetOptionsHtml(): string {
+  return WORLD_PRESETS.map((p) => `<option value="${p.id}">${p.label}</option>`).join('');
+}
+
 /**
- * Start overlay (title + Play) and pause overlay (Resume / seed+Regen /
- * Export / Import / Clear Save / sensitivity). Task 10 wires persistence:
- * Export dispatches `craftmine:export`, Import dispatches `craftmine:import`
- * with `{ text }`.
+ * Start overlay (title + preset + Play) and pause overlay (Resume / Preset /
+ * seed+Regen / Export / Import / Clear Save / sensitivity). Task 10 wires
+ * persistence: Export dispatches `craftmine:export`, Import dispatches
+ * `craftmine:import` with `{ text }`.
  */
 export function initMenu(world: World): void {
   if (initialized) return;
@@ -31,7 +36,7 @@ export function initMenu(world: World): void {
     start = document.createElement('div');
     start.id = 'startOverlay';
     start.className = 'overlay';
-    start.innerHTML = `<div class="card"><h1>Craftmine</h1><button id="playBtn">Play</button></div>`;
+    start.innerHTML = `<div class="card"><h1>Craftmine</h1><label>Preset <select id="startPresetSelect">${presetOptionsHtml()}</select></label><button id="playBtn">Play</button></div>`;
     document.body.appendChild(start);
   }
 
@@ -43,6 +48,7 @@ export function initMenu(world: World): void {
     pause.innerHTML = `<div class="card">
 <h1>Paused</h1>
 <button id="resumeBtn">Resume</button>
+<label>Preset <select id="presetSelect">${presetOptionsHtml()}</select></label>
 <label>Seed <input id="seedInput" type="number" value="${world.seed}" /></label>
 <button id="regenBtn">Regenerate</button>
 <button id="exportBtn">Export JSON</button>
@@ -59,6 +65,8 @@ export function initMenu(world: World): void {
 
   const playBtn = document.getElementById('playBtn');
   const resumeBtn = document.getElementById('resumeBtn');
+  const startPresetSelect = document.getElementById('startPresetSelect') as HTMLSelectElement | null;
+  const presetSelect = document.getElementById('presetSelect') as HTMLSelectElement | null;
   const seedInput = document.getElementById('seedInput') as HTMLInputElement | null;
   const regenBtn = document.getElementById('regenBtn');
   const exportBtn = document.getElementById('exportBtn');
@@ -70,6 +78,23 @@ export function initMenu(world: World): void {
   const midnightBtn = document.getElementById('midnightBtn');
   const cycleBox = document.getElementById('cycleBox') as HTMLInputElement | null;
 
+  const syncPresets = (preset: WorldPresetId): void => {
+    if (startPresetSelect) startPresetSelect.value = preset;
+    if (presetSelect) presetSelect.value = preset;
+  };
+  syncPresets(world.preset);
+  if (seedInput) seedInput.value = String(world.seed);
+
+  const applyPreset = (raw: string): void => {
+    if (!isWorldPresetId(raw)) return;
+    const seed = Number(seedInput?.value ?? world.seed);
+    world.regen(Number.isFinite(seed) ? Math.floor(seed) : world.seed, raw);
+    syncPresets(world.preset);
+  };
+
+  startPresetSelect?.addEventListener('change', () => applyPreset(startPresetSelect.value));
+  presetSelect?.addEventListener('change', () => applyPreset(presetSelect.value));
+
   playBtn?.addEventListener('click', () => {
     startEl.classList.add('hidden');
     lockPointer();
@@ -77,7 +102,12 @@ export function initMenu(world: World): void {
   resumeBtn?.addEventListener('click', () => lockPointer());
   regenBtn?.addEventListener('click', () => {
     const seed = Number(seedInput?.value ?? world.seed);
-    if (Number.isFinite(seed)) world.regen(Math.floor(seed));
+    const chosen = presetSelect?.value;
+    const nextPreset = isWorldPresetId(chosen) ? chosen : world.preset;
+    if (Number.isFinite(seed)) {
+      world.regen(Math.floor(seed), nextPreset);
+      syncPresets(world.preset);
+    }
   });
   exportBtn?.addEventListener('click', () => {
     window.dispatchEvent(new CustomEvent('craftmine:export'));

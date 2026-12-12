@@ -105,10 +105,18 @@ body {
   font-size: 20px;
 }
 
-.overlay .card button {
+.overlay .card button,
+.overlay .card select {
   font-family: monospace;
   padding: 6px 12px;
   cursor: pointer;
+}
+
+.overlay .card label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 #help {

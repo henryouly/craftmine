@@ -12,12 +12,29 @@
     <div id="hotbar"></div>
     <div id="help" class="hidden"></div>
     <div id="startOverlay" class="overlay">
-      <div class="card"><h1>Craftmine</h1><button id="playBtn">Play</button></div>
+      <div class="card">
+        <h1>Craftmine</h1>
+        <label>Preset
+          <select id="startPresetSelect">
+            <option value="terrain">Wilderness (Seeded)</option>
+            <option value="subway">Subway Station</option>
+            <option value="flat">Superflat</option>
+          </select>
+        </label>
+        <button id="playBtn">Play</button>
+      </div>
     </div>
     <div id="pauseOverlay" class="overlay hidden">
       <div class="card">
         <h1>Paused</h1>
         <button id="resumeBtn">Resume</button>
+        <label>Preset
+          <select id="presetSelect">
+            <option value="terrain">Wilderness (Seeded)</option>
+            <option value="subway">Subway Station</option>
+            <option value="flat">Superflat</option>
+          </select>
+        </label>
         <label>Seed <input id="seedInput" type="number" value="1337" /></label>
         <button id="regenBtn">Regenerate</button>
         <button id="exportBtn">Export JSON</button>
