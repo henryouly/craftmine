@@ -12,8 +12,10 @@ import {
   BOAT_ORBIT_CX,
   BOAT_ORBIT_CZ,
   BOAT_ORBIT_RADIUS,
+  boatDeckY,
   buildBoatGeometry,
   createBoatState,
+  isOnBoat,
   stepBoat,
 } from '../src/world/harbor';
 
@@ -146,11 +148,18 @@ describe('world presets', () => {
       expect(s.get(bx, 40, 64)).toBe(0);
     }
 
-    // Sailboat orbits cleanly at BOAT_ORBIT_RADIUS and builds valid 3D mesh
+    // Low water-level boarding landings along both sides of the pier (y=15 planks)
+    expect(s.get(84, 15, 61)).toBe(7);
+    expect(s.get(84, 15, 67)).toBe(7);
+
+    // Sailboat orbits cleanly at BOAT_ORBIT_RADIUS, returns motion delta, supports standing on deck, and builds valid 3D mesh
     const boat = createBoatState();
-    stepBoat(boat, 2.5);
+    const delta = stepBoat(boat, 2.5);
     const r = Math.hypot(boat.x - BOAT_ORBIT_CX, boat.z - BOAT_ORBIT_CZ);
     expect(r).toBeCloseTo(BOAT_ORBIT_RADIUS, 2);
+    expect(Math.hypot(delta.dx, delta.dz)).toBeGreaterThan(0);
+    expect(isOnBoat(boat.x, boatDeckY(boat), boat.z, boat)).toBe(true);
+    expect(isOnBoat(boat.x + 10, boatDeckY(boat), boat.z, boat)).toBe(false);
     const g = buildBoatGeometry();
     expect(g.index?.count).toBeGreaterThan(200);
     g.dispose();

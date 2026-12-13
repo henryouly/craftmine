@@ -8,6 +8,7 @@ import * as THREE from 'three';
 import { getTileForBlock, tileUV, type BlockFace } from '../voxel/atlas';
 
 export const WATER_LEVEL_Y = 14.6;
+export const BOAT_DECK_OFFSET_Y = 0.9; // Top of upper deck (y=1 -> y+1-1.1 = +0.9 above waterline)
 export const BOAT_ORBIT_CX = 64;
 export const BOAT_ORBIT_CZ = 64;
 export const BOAT_ORBIT_RADIUS = 49; // Clear of island coast (~r<=34) and east pier (x<=102)
@@ -23,6 +24,14 @@ export interface BoatState {
   roll: number;
 }
 
+export interface BoatDelta {
+  prevX: number;
+  prevZ: number;
+  dx: number;
+  dz: number;
+  dyaw: number;
+}
+
 export function createBoatState(): BoatState {
   // Start near the east-northeast harbor approach so the player sees it immediately from the pier!
   const angle = -0.35;
@@ -31,26 +40,52 @@ export function createBoatState(): BoatState {
     time: 0,
     x: BOAT_ORBIT_CX + Math.cos(angle) * BOAT_ORBIT_RADIUS,
     z: BOAT_ORBIT_CZ + Math.sin(angle) * BOAT_ORBIT_RADIUS,
-    yaw: -angle,
+    yaw: Math.atan2(-Math.cos(angle), -Math.sin(angle)),
     bobY: 0,
     roll: 0,
   };
 }
 
-/** Advance sailboat orbit & gentle wave bobbing by dt seconds. */
-export function stepBoat(state: BoatState, dt: number): BoatState {
-  if (dt <= 0) return state;
+/** World Y height of the sailboat's walkable wooden deck surface. */
+export function boatDeckY(state: BoatState): number {
+  return WATER_LEVEL_Y + state.bobY + BOAT_DECK_OFFSET_Y;
+}
+
+/** True when player feet (px, py, pz) are over the sailboat's walkable deck footprint. */
+export function isOnBoat(px: number, py: number, pz: number, state: BoatState): boolean {
+  const dx = px - state.x;
+  const dz = pz - state.z;
+  const cos = Math.cos(state.yaw);
+  const sin = Math.sin(state.yaw);
+  // Transform world offset into boat-local space (inverse of rotation.y = yaw).
+  const lx = dx * cos - dz * sin;
+  const lz = dx * sin + dz * cos;
+  const deckY = boatDeckY(state);
+  return Math.abs(lx) <= 4.3 && Math.abs(lz) <= 2.3 && py >= deckY - 1.1 && py <= deckY + 1.6;
+}
+
+/** Advance sailboat orbit & gentle wave bobbing by dt seconds, returning motion delta. */
+export function stepBoat(state: BoatState, dt: number): BoatDelta {
+  const prevX = state.x;
+  const prevZ = state.z;
+  const prevYaw = state.yaw;
+  if (dt <= 0) return { prevX, prevZ, dx: 0, dz: 0, dyaw: 0 };
+
   state.time += dt;
   state.angle = (state.angle + BOAT_ANGULAR_SPEED * dt) % (Math.PI * 2);
   state.x = BOAT_ORBIT_CX + Math.cos(state.angle) * BOAT_ORBIT_RADIUS;
   state.z = BOAT_ORBIT_CZ + Math.sin(state.angle) * BOAT_ORBIT_RADIUS;
   // Tangent direction of (cos a, sin a) is (-sin a, cos a); align boat bow (+X local) with heading.
-  const dx = -Math.sin(state.angle);
-  const dz = Math.cos(state.angle);
-  state.yaw = Math.atan2(-dz, dx);
+  const vx = -Math.sin(state.angle);
+  const vz = Math.cos(state.angle);
+  state.yaw = Math.atan2(-vz, vx);
   state.bobY = Math.sin(state.time * 2.1) * 0.12;
   state.roll = Math.sin(state.time * 1.7) * 0.055;
-  return state;
+
+  let dyaw = state.yaw - prevYaw;
+  if (dyaw > Math.PI) dyaw -= Math.PI * 2;
+  if (dyaw < -Math.PI) dyaw += Math.PI * 2;
+  return { prevX, prevZ, dx: state.x - prevX, dz: state.z - prevZ, dyaw };
 }
 
 // --- 3D Voxel Sailboat Geometry Builder (reuses Craftmine block atlas) ---
@@ -226,7 +261,7 @@ export interface HarborProps {
   boatState: BoatState;
   setActive: (active: boolean) => void;
   reset: () => void;
-  update: (dt: number, daylight: number) => void;
+  update: (dt: number, daylight: number) => BoatDelta;
   dispose: () => void;
 }
 
@@ -275,15 +310,18 @@ export function createHarborProps(scene: THREE.Scene, blockMaterial: THREE.Mater
       Object.assign(boatState, fresh);
       syncBoat();
     },
-    update(dt: number, daylight: number): void {
-      if (!group.visible) return;
-      stepBoat(boatState, dt);
+    update(dt: number, daylight: number): BoatDelta {
+      if (!group.visible) {
+        return { prevX: boatState.x, prevZ: boatState.z, dx: 0, dz: 0, dyaw: 0 };
+      }
+      const delta = stepBoat(boatState, dt);
       syncBoat();
       // Deepen ocean color at night, brighten to coastal azure by day.
       const r = (14 + 28 * daylight) / 255;
       const g = (38 + 86 * daylight) / 255;
       const b = (72 + 116 * daylight) / 255;
       waterMat.color.setRGB(r, g, b);
+      return delta;
     },
     dispose(): void {
       scene.remove(group);

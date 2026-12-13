@@ -35,7 +35,12 @@ import {
   createSubwayTrain,
   isInsideTrain,
 } from './world/train';
-import { WATER_LEVEL_Y, createHarborProps } from './world/harbor';
+import {
+  WATER_LEVEL_Y,
+  boatDeckY,
+  createHarborProps,
+  isOnBoat,
+} from './world/harbor';
 
 export const REACH = 8;
 export const REPEAT_MS = 200;
@@ -424,7 +429,12 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     if (dt > 0.05) dt = 0.05;
     if (dt < 0) dt = 0;
 
+    // Day/night: advance the clock and drive sun + sky.
+    if (!cyclePaused) timeOfDay = advanceTime(timeOfDay, dt * 1000);
+    const s = sampleDayNight(timeOfDay);
+
     const trainDx = w.preset === 'subway' ? train.update(dt) : 0;
+    const boatDelta = w.preset === 'harbor' ? harborProps.update(dt, s.daylight) : null;
     player.update(dt);
     if (
       w.preset === 'subway' &&
@@ -438,6 +448,32 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       player.pos.x += trainDx;
       camera.position.x += trainDx;
       if (player.pos.y === TRAIN_FLOOR_Y) {
+        camera.position.y = player.pos.y + EYE_HEIGHT;
+      }
+    }
+    if (
+      boatDelta &&
+      isOnBoat(player.pos.x, player.pos.y, player.pos.z, harborProps.boatState)
+    ) {
+      const deckY = boatDeckY(harborProps.boatState);
+      if (!player.fly && player.pos.y <= deckY && player.vel.y <= 0) {
+        player.pos.y = deckY;
+        player.vel.y = 0;
+        player.onGround = true;
+      }
+      const rx = player.pos.x - boatDelta.prevX;
+      const rz = player.pos.z - boatDelta.prevZ;
+      const c = Math.cos(boatDelta.dyaw);
+      const sn = Math.sin(boatDelta.dyaw);
+      const nx = harborProps.boatState.x + rx * c + rz * sn;
+      const nz = harborProps.boatState.z - rx * sn + rz * c;
+      const moveX = nx - player.pos.x;
+      const moveZ = nz - player.pos.z;
+      player.pos.x = nx;
+      player.pos.z = nz;
+      camera.position.x += moveX;
+      camera.position.z += moveZ;
+      if (player.pos.y === deckY) {
         camera.position.y = player.pos.y + EYE_HEIGHT;
       }
     }
@@ -475,10 +511,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       lastSaveAt = now;
     }
 
-    // Day/night: advance the clock and drive sun + sky.
-    if (!cyclePaused) timeOfDay = advanceTime(timeOfDay, dt * 1000);
     {
-      const s = sampleDayNight(timeOfDay);
       // Eased orbit: lingers at rise/set, sweeps fast at noon/midnight.
       // sunOrbitAngle(t) = 0 east-horizon, π/2 overhead, π west-horizon.
       const orbit = sunOrbitAngle(timeOfDay);
@@ -505,7 +538,6 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       }
       sky.update(timeOfDay);
       viewmodel.setLighting(s.sunColor, s.sunIntensity, s.hemiIntensity);
-      if (w.preset === 'harbor') harborProps.update(dt, s.daylight);
     }
 
     // Apply any pending chunk remeshes (no-ops until edits exist).

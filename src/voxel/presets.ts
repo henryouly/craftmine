@@ -438,6 +438,10 @@ export function generateHarborWorld(): VoxelStore {
 
   // Main wooden boardwalk pier extending east into the bay (x=77..100, z=62..66)
   fillBox(store, 77, PIER_Y, 62, 100, PIER_Y, 66, PLANKS);
+  // Low water-level boarding landings (y=15, top=16.0) on both sides of the pier
+  // so swimmers can hop naturally out of the water and step up onto the main pier.
+  fillBox(store, 83, PIER_Y - 1, 61, 86, PIER_Y - 1, 61, PLANKS);
+  fillBox(store, 83, PIER_Y - 1, 67, 86, PIER_Y - 1, 67, PLANKS);
   // T-shaped finger pier at the end (x=96..100, z=54..74)
   fillBox(store, 96, PIER_Y, 54, 100, PIER_Y, 74, PLANKS);
   // Support pilings down to seabed + mooring bollards along the pier
