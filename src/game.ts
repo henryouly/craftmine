@@ -35,6 +35,7 @@ import {
   createSubwayTrain,
   isInsideTrain,
 } from './world/train';
+import { createHarborProps } from './world/harbor';
 
 export const REACH = 8;
 export const REPEAT_MS = 200;
@@ -233,6 +234,10 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   const train = createSubwayTrain(scene, material);
   train.setActive(preset === 'subway');
 
+  // Dynamic ocean plane + cruising sailboat (active only in the 'harbor' preset).
+  const harborProps = createHarborProps(scene, material);
+  harborProps.setActive(preset === 'harbor');
+
   function respawnForPreset(nextPreset: WorldPresetId): void {
     const sp = getPresetSpawn(nextPreset, store);
     player.pos.set(sp.x, sp.y, sp.z);
@@ -242,6 +247,8 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     player.fly = false;
     train.setActive(nextPreset === 'subway');
     if (nextPreset === 'subway') train.reset();
+    harborProps.setActive(nextPreset === 'harbor');
+    if (nextPreset === 'harbor') harborProps.reset();
   }
 
   const w: World = {
@@ -486,6 +493,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       fog.color.copy(bg);
       sky.update(timeOfDay);
       viewmodel.setLighting(s.sunColor, s.sunIntensity, s.hemiIntensity);
+      if (w.preset === 'harbor') harborProps.update(dt, s.daylight);
     }
 
     // Apply any pending chunk remeshes (no-ops until edits exist).

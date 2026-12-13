@@ -2,15 +2,24 @@ import { describe, expect, it } from 'vitest';
 import {
   WORLD_PRESETS,
   generateFlatWorld,
+  generateHarborWorld,
   generateSubwayWorld,
   generateWorld,
   getPresetSpawn,
 } from '../src/voxel/presets';
 import { parseSave } from '../src/save/storage';
+import {
+  BOAT_ORBIT_CX,
+  BOAT_ORBIT_CZ,
+  BOAT_ORBIT_RADIUS,
+  buildBoatGeometry,
+  createBoatState,
+  stepBoat,
+} from '../src/world/harbor';
 
 describe('world presets', () => {
-  it('exposes terrain, subway, and flat presets', () => {
-    expect(WORLD_PRESETS.map((p) => p.id)).toEqual(['terrain', 'subway', 'flat']);
+  it('exposes terrain, subway, harbor, and flat presets', () => {
+    expect(WORLD_PRESETS.map((p) => p.id)).toEqual(['terrain', 'subway', 'harbor', 'flat']);
   });
 
   it('builds a valid Superflat world with grass at y=18 and open sky above', () => {
@@ -91,5 +100,34 @@ describe('world presets', () => {
     const a = generateWorld('subway', 1);
     const b = generateWorld('subway', 999);
     expect(a.get(52, 15, 59)).toBe(b.get(52, 15, 59));
+  });
+
+  it('builds Harbor & Lighthouse with pier spawn, striped lighthouse, lantern room, and cruising sailboat', () => {
+    const s = generateHarborWorld();
+    const sp = getPresetSpawn('harbor', s);
+    const sx = Math.floor(sp.x);
+    const sy = Math.floor(sp.y);
+    const sz = Math.floor(sp.z);
+
+    // Spawn stands safely on the wooden harbor pier (y=16 planks) with open sky above
+    expect(s.get(sx, 16, sz)).toBe(7); // planks
+    expect(s.get(sx, sy, sz)).toBe(0);
+    expect(s.get(sx, sy + 1, sz)).toBe(0);
+
+    // Striped lighthouse shaft at (44, y, 64): brick band at y=22, stone band at y=25, glass lantern at y=40
+    expect(s.get(44, 22, 61)).toBe(9); // brick stripe
+    expect(s.get(44, 25, 61)).toBe(8); // glass lookout window on stone band
+    expect(s.get(44, 40, 62)).toBe(8); // glass lantern room
+    expect(s.get(44, 40, 64)).toBe(6); // warm sand beacon core
+    expect(s.get(44, 42, 64)).toBe(9); // brick roof cap
+
+    // Sailboat orbits cleanly at BOAT_ORBIT_RADIUS and builds valid 3D mesh
+    const boat = createBoatState();
+    stepBoat(boat, 2.5);
+    const r = Math.hypot(boat.x - BOAT_ORBIT_CX, boat.z - BOAT_ORBIT_CZ);
+    expect(r).toBeCloseTo(BOAT_ORBIT_RADIUS, 2);
+    const g = buildBoatGeometry();
+    expect(g.index?.count).toBeGreaterThan(200);
+    g.dispose();
   });
 });
