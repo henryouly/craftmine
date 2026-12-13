@@ -24,39 +24,53 @@ describe('world presets', () => {
     expect(sp.y).toBeGreaterThan(18);
   });
 
-  it('builds Subway Station with platform, rails, walkable metro train, skylights, and safe spawn', () => {
+  it('builds two connected Subway Stations with clear tunnel, skylights, safe spawn, and open staircases', () => {
     const s = generateSubwayWorld();
     const sp = getPresetSpawn('subway', s);
     const sx = Math.floor(sp.x);
     const sy = Math.floor(sp.y);
     const sz = Math.floor(sp.z);
 
-    // Spawn stands above solid platform (y=15) with open headroom
+    // Spawn stands above solid West Station platform (y=15) with open headroom
     expect(s.isSolid(sx, 15, sz)).toBe(true);
     expect(s.get(sx, sy, sz)).toBe(0);
     expect(s.get(sx, sy + 1, sz)).toBe(0);
 
-    // Tactile yellow sand safety strips along both platform edges
-    expect(s.get(52, 15, 59)).toBe(6); // sand
-    expect(s.get(52, 15, 69)).toBe(6); // sand
+    // Tactile yellow sand safety strips at both West Station (x=30) and East Station (x=98)
+    for (const px of [30, 98]) {
+      expect(s.get(px, 15, 59)).toBe(6); // sand
+      expect(s.get(px, 15, 69)).toBe(6); // sand
+    }
 
-    // Dark rails on both north and south tracks
-    expect(s.get(40, 13, 54)).toBe(10); // bedrock rail
-    expect(s.get(40, 13, 72)).toBe(10); // bedrock rail
+    // Dark rails on both north and south tracks across the tunnel
+    expect(s.get(64, 13, 54)).toBe(10); // bedrock rail
+    expect(s.get(64, 13, 71)).toBe(10); // bedrock rail
 
-    // Parked metro train car on north track: brick body, glass windows, hollow walkable interior, open door
-    expect(s.get(52, 16, 54)).toBe(9); // brick hull
-    expect(s.get(52, 17, 54)).toBe(8); // glass window
-    expect(s.get(55, 16, 55)).toBe(0); // hollow interior
-    expect(s.get(55, 16, 57)).toBe(0); // open boarding door facing platform
+    // North track tunnel (z=54..57, y=14..19) is completely clear for the moving train between both stations
+    for (let x = 14; x <= 114; x += 5) {
+      for (let z = 54; z <= 57; z++) {
+        for (let y = 14; y <= 19; y++) {
+          expect(s.get(x, y, z)).toBe(0);
+        }
+      }
+    }
 
-    // Glass skylight above platform
-    expect(s.get(38, 26, 64)).toBe(8); // glass
+    // Glass skylights above both stations
+    expect(s.get(30, 26, 64)).toBe(8);
+    expect(s.get(98, 26, 64)).toBe(8);
 
-    // Unobstructed walkable passage from platform (x=67, y=15) up every stair (x=68..78)
-    // through the glass pavilion (x=79..83) and out onto the surface plaza (x=84, y=26).
-    for (let x = 67; x <= 84; x++) {
-      const floorY = x <= 67 ? 15 : x <= 78 ? 15 + (x - 67) : 26;
+    // Unobstructed staircase passage at West Station (x=23 -> x=6) and East Station (x=105 -> x=122)
+    for (let x = 23; x >= 6; x--) {
+      const floorY = x >= 23 ? 15 : x >= 12 ? 15 + (23 - x) : 26;
+      for (let z = 62; z <= 66; z++) {
+        expect(s.isSolid(x, floorY, z)).toBe(true);
+        expect(s.get(x, floorY + 1, z)).toBe(0);
+        expect(s.get(x, floorY + 2, z)).toBe(0);
+        expect(s.get(x, floorY + 3, z)).toBe(0);
+      }
+    }
+    for (let x = 105; x <= 122; x++) {
+      const floorY = x <= 105 ? 15 : x <= 116 ? 15 + (x - 105) : 26;
       for (let z = 62; z <= 66; z++) {
         expect(s.isSolid(x, floorY, z)).toBe(true);
         expect(s.get(x, floorY + 1, z)).toBe(0);

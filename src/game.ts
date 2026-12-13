@@ -8,7 +8,7 @@ import {
 import { VoxelStore } from './voxel/store';
 import { ChunkManager } from './voxel/chunks';
 import { PlayerController } from './player/controls';
-import { HALF_WIDTH, PLAYER_HEIGHT } from './player/physics';
+import { EYE_HEIGHT, HALF_WIDTH, PLAYER_HEIGHT } from './player/physics';
 import { raycastVoxel } from './player/raycast';
 import { createViewModel, type ViewModel } from './player/viewmodel';
 import { initHotbar } from './ui/hotbar';
@@ -30,6 +30,11 @@ import {
   timeGlyph,
 } from './world/daynight';
 import { createSky } from './world/sky';
+import {
+  TRAIN_FLOOR_Y,
+  createSubwayTrain,
+  isInsideTrain,
+} from './world/train';
 
 export const REACH = 8;
 export const REPEAT_MS = 200;
@@ -224,6 +229,10 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   // First-person viewmodel (3D pickaxe + selected hotbar block) rendered in an overlay pass.
   const viewmodel = createViewModel(material, window.innerWidth / window.innerHeight);
 
+  // Dynamic two-station shuttle train (active only in the 'subway' preset).
+  const train = createSubwayTrain(scene, material);
+  train.setActive(preset === 'subway');
+
   function respawnForPreset(nextPreset: WorldPresetId): void {
     const sp = getPresetSpawn(nextPreset, store);
     player.pos.set(sp.x, sp.y, sp.z);
@@ -231,6 +240,8 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     player.yaw = sp.yaw;
     player.pitch = 0;
     player.fly = false;
+    train.setActive(nextPreset === 'subway');
+    if (nextPreset === 'subway') train.reset();
   }
 
   const w: World = {
@@ -404,7 +415,23 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     if (dt > 0.05) dt = 0.05;
     if (dt < 0) dt = 0;
 
+    const trainDx = w.preset === 'subway' ? train.update(dt) : 0;
     player.update(dt);
+    if (
+      w.preset === 'subway' &&
+      isInsideTrain(player.pos.x, player.pos.y, player.pos.z, train.state.x)
+    ) {
+      if (!player.fly && player.pos.y <= TRAIN_FLOOR_Y && player.vel.y <= 0) {
+        player.pos.y = TRAIN_FLOOR_Y;
+        player.vel.y = 0;
+        player.onGround = true;
+      }
+      player.pos.x += trainDx;
+      camera.position.x += trainDx;
+      if (player.pos.y === TRAIN_FLOOR_Y) {
+        camera.position.y = player.pos.y + EYE_HEIGHT;
+      }
+    }
 
     // Hold-to-repeat edits (200ms) while the button is held + pointer locked.
     if (isLocked()) {
