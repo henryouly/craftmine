@@ -214,46 +214,50 @@ export function generateSubwayWorld(): VoxelStore {
   fillBox(store, 49, 15, 55, 50, 15, 56, BEDROCK);
   fillBox(store, 68, 15, 55, 69, 15, 56, BEDROCK);
 
-  // 7. Wide central staircase rising from platform (x=68..78, z=62..66) up to surface plaza (y=26).
-  // Player spawns at x=64.5, z=64.5 facing East (+X), seeing the stairs, pillars, skylights, and train!
-  const stairStartX = 68;
-  const steps = SURFACE_Y - PLATFORM_Y; // 11 steps: y=16..26
-  for (let i = 0; i < steps; i++) {
-    const sx = stairStartX + i;
-    const sy = PLATFORM_Y + 1 + i;
-    // Carve generous headroom above the stairs through the ceiling/surface
-    fillBox(store, sx, sy + 1, 62, sx, SURFACE_Y + 5, 66, AIR);
-    // Solid step + support beneath
-    fillBox(store, sx, PLATFORM_Y + 1, 62, sx, sy, 66, STONE);
-    // Brick side balustrades along the staircase
-    store.set(sx, sy + 1, 61, BRICK);
-    store.set(sx, sy + 1, 67, BRICK);
-  }
-  // Clear landing at top of stairs on the surface
-  fillBox(store, stairStartX + steps, SURFACE_Y + 1, 61, stairStartX + steps + 4, SURFACE_Y + 5, 67, AIR);
-
-  // 8. Surface city plaza, glass entrance pavilion, and park trees (y=26+).
-  // Stone plaza deck around the station skylights and entrance
+  // 7. Surface city plaza, glass entrance pavilion, and park trees (y=26+).
+  // Build the plaza deck and pavilion BEFORE carving the staircase so the
+  // stairwell and skylights are never sealed over at SURFACE_Y.
   fillBox(store, 22, SURFACE_Y, 48, 106, SURFACE_Y, 80, STONE);
-  // Restore the glass skylights on the plaza surface (except where the stair opening cuts through)
+  // Restore all three glass skylights on the plaza surface.
   for (const [sx0, sx1] of [
     [28, 48],
+    [54, 74],
     [80, 100],
   ] as const) {
     fillBox(store, sx0, SURFACE_Y, 57, sx1, SURFACE_Y, 71, GLASS);
   }
-  // Glass entrance pavilion enclosing the stairhead (x=67..83, z=60..68, y=27..31)
+  // Glass entrance pavilion enclosing the stairhead (x=67..83, z=60..68, y=27..31).
   fillBox(store, 67, SURFACE_Y + 1, 60, 83, SURFACE_Y + 4, 68, GLASS);
   fillBox(store, 68, SURFACE_Y + 1, 61, 82, SURFACE_Y + 4, 67, AIR);
-  // Open front entrance doorway on the east side (x=83, z=62..66)
+  // Open front entrance doorway on the east side (x=83, z=62..66).
   fillBox(store, 83, SURFACE_Y + 1, 62, 83, SURFACE_Y + 3, 66, AIR);
-  // Pavilion roof + corner log columns
+  // Pavilion roof + corner log columns.
   fillBox(store, 67, SURFACE_Y + 5, 60, 83, SURFACE_Y + 5, 68, STONE);
   for (const px of [67, 83]) {
     for (const pz of [60, 68]) {
       fillBox(store, px, SURFACE_Y + 1, pz, px, SURFACE_Y + 5, pz, LOG);
     }
   }
+
+  // 8. Wide central staircase rising from platform (x=68..78, z=62..66) up to surface plaza (y=26).
+  // Carved AFTER the plaza/pavilion so the stairwell opens cleanly into the glass pavilion.
+  const stairStartX = 68;
+  const steps = SURFACE_Y - PLATFORM_Y; // 11 steps: y=16..26
+  for (let i = 0; i < steps; i++) {
+    const sx = stairStartX + i;
+    const sy = PLATFORM_Y + 1 + i;
+    // Carve generous headroom above the stairs through the ceiling/surface into the pavilion.
+    fillBox(store, sx, sy + 1, 62, sx, SURFACE_Y + 4, 66, AIR);
+    // Solid step + support beneath.
+    fillBox(store, sx, PLATFORM_Y + 1, 62, sx, sy, 66, STONE);
+    // Brick side balustrades along the staircase (capped at pavilion floor + 1).
+    if (sy + 1 <= SURFACE_Y + 1) {
+      store.set(sx, sy + 1, 61, BRICK);
+      store.set(sx, sy + 1, 67, BRICK);
+    }
+  }
+  // Clear landing at top of stairs inside the pavilion and through the east doorway.
+  fillBox(store, stairStartX + steps, SURFACE_Y + 1, 62, 84, SURFACE_Y + 3, 66, AIR);
 
   // Park trees framing the surface plaza
   const treeCoords: [number, number][] = [

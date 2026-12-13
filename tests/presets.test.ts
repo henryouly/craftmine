@@ -52,6 +52,18 @@ describe('world presets', () => {
 
     // Glass skylight above platform
     expect(s.get(38, 26, 64)).toBe(8); // glass
+
+    // Unobstructed walkable passage from platform (x=67, y=15) up every stair (x=68..78)
+    // through the glass pavilion (x=79..83) and out onto the surface plaza (x=84, y=26).
+    for (let x = 67; x <= 84; x++) {
+      const floorY = x <= 67 ? 15 : x <= 78 ? 15 + (x - 67) : 26;
+      for (let z = 62; z <= 66; z++) {
+        expect(s.isSolid(x, floorY, z)).toBe(true);
+        expect(s.get(x, floorY + 1, z)).toBe(0);
+        expect(s.get(x, floorY + 2, z)).toBe(0);
+        expect(s.get(x, floorY + 3, z)).toBe(0);
+      }
+    }
   });
 
   it('round-trips valid preset in parseSave and rejects unknown presets', () => {
