@@ -144,5 +144,6 @@ Rules:
 See [features/README.md](features/README.md) for the maintained user-facing journeys:
 - [Boot, HUD, and movement](features/boot-hud-and-movement.md)
 - [Hotbar and block editing](features/hotbar-and-block-editing.md)
+- [Preset worlds](features/preset-worlds.md)
 - [Save and world management](features/save-and-world-management.md)
 - [Day/night cycle and sky](features/day-night-cycle.md)
