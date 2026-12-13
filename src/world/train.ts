@@ -96,11 +96,111 @@ export function isInsideTrain(px: number, py: number, pz: number, trainX: number
   const localX = px - trainX;
   const localZ = pz - TRAIN_Z_CENTER;
   return (
-    Math.abs(localX) <= TRAIN_HALF_LEN - 0.35 &&
-    Math.abs(localZ) <= 1.75 &&
-    py >= TRAIN_FLOOR_Y - 1.2 &&
-    py <= TRAIN_FLOOR_Y + 2.4
+    Math.abs(localX) <= TRAIN_HALF_LEN - 0.5 &&
+    Math.abs(localZ) <= 1.25 &&
+    py >= TRAIN_FLOOR_Y - 1.0 &&
+    py <= TRAIN_FLOOR_Y + 2.2
   );
+}
+
+/** True when localX aligns with one of the two wide boarding doorways on the platform side. */
+export function isAtTrainDoorway(localX: number): boolean {
+  // Car 1 door: grid x=4..6 -> localX in [-7.5, -4.5]; Car 2 door: grid x=16..18 -> [+4.5, +7.5].
+  return (localX >= -7.2 && localX <= -4.8) || (localX >= 4.8 && localX <= 7.2);
+}
+
+export interface TrainCollisionResult {
+  inside: boolean;
+  onGround: boolean;
+}
+
+/**
+ * Resolve player collision against the moving 2-car subway train's floor, roof,
+ * interior walls, and exterior side wall (skipped when flying).
+ * Allows entering/exiting through the boarding doorways while dwelling at a station.
+ */
+export function resolveTrainCollision(
+  wasInside: boolean,
+  pos: { x: number; y: number; z: number },
+  vel: { x: number; y: number; z: number },
+  state: TrainState,
+  trainDx: number,
+  fly: boolean,
+): TrainCollisionResult {
+  if (fly) return { inside: false, onGround: false };
+
+  const doorsOpen = state.phase === 'dwell_a' || state.phase === 'dwell_b';
+  const minInteriorZ = TRAIN_Z_CENTER - 0.7; // 55.3 (inside north wall at z=55)
+  const maxInteriorZ = TRAIN_Z_CENTER + 0.7; // 56.7 (inside south wall at z=57)
+  const maxInteriorX = TRAIN_HALF_LEN - 1.3; // 10.2 (inside end bulkheads at +-10.5)
+  const exteriorSouthZ = TRAIN_Z_CENTER + 2.3; // 58.3 (outside south wall at z=58)
+  const maxHeadFeetY = TRAIN_FLOOR_Y + 0.2; // 16.2 (keeps 1.8m player below y=18 roof)
+
+  if (wasInside) {
+    // Carry player smoothly with the train first.
+    pos.x += trainDx;
+
+    const localX = pos.x - state.x;
+    // Allow stepping out onto the platform only through an open doorway while stopped.
+    if (doorsOpen && isAtTrainDoorway(localX) && pos.z > maxInteriorZ + 0.45) {
+      return { inside: false, onGround: false };
+    }
+
+    // Clamp against end bulkheads and north wall.
+    if (localX < -maxInteriorX) {
+      pos.x = state.x - maxInteriorX;
+      vel.x = 0;
+    } else if (localX > maxInteriorX) {
+      pos.x = state.x + maxInteriorX;
+      vel.x = 0;
+    }
+    if (pos.z < minInteriorZ) {
+      pos.z = minInteriorZ;
+      vel.z = 0;
+    }
+    // Clamp against south wall unless aligned with an open doorway while dwelling.
+    const canExitSouth = doorsOpen && isAtTrainDoorway(pos.x - state.x);
+    if (!canExitSouth && pos.z > maxInteriorZ) {
+      pos.z = maxInteriorZ;
+      vel.z = 0;
+    }
+
+    // Support feet on car floor and prevent head clipping through car roof.
+    let onGround = false;
+    if (pos.y <= TRAIN_FLOOR_Y && vel.y <= 0) {
+      pos.y = TRAIN_FLOOR_Y;
+      vel.y = 0;
+      onGround = true;
+    } else if (pos.y > maxHeadFeetY) {
+      pos.y = maxHeadFeetY;
+      if (vel.y > 0) vel.y = 0;
+    }
+    return { inside: true, onGround };
+  }
+
+  // Player was outside the train: check if they are colliding with the exterior side wall.
+  const localX = pos.x - state.x;
+  const inTrainX = Math.abs(localX) <= TRAIN_HALF_LEN + 0.3;
+  const inTrainY = pos.y >= TRAIN_FLOOR_Y - 1.5 && pos.y <= TRAIN_FLOOR_Y + 2.5;
+  if (inTrainX && inTrainY && pos.z < exteriorSouthZ && pos.z > TRAIN_Z_CENTER - 2.3) {
+    if (doorsOpen && isAtTrainDoorway(localX) && pos.y >= TRAIN_FLOOR_Y - 0.5) {
+      // Stepping cleanly through an open boarding door into the car!
+      let onGround = false;
+      if (pos.y <= TRAIN_FLOOR_Y && vel.y <= 0) {
+        pos.y = TRAIN_FLOOR_Y;
+        vel.y = 0;
+        onGround = true;
+      }
+      return { inside: isInsideTrain(pos.x, pos.y, pos.z, state.x), onGround };
+    }
+    // Block walking through the closed exterior brick/glass wall from the platform.
+    if (pos.z >= TRAIN_Z_CENTER) {
+      pos.z = exteriorSouthZ;
+      vel.z = 0;
+    }
+  }
+
+  return { inside: false, onGround: false };
 }
 
 // --- 3D Voxel Train Geometry Builder (reuses Craftmine block atlas) ---

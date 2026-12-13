@@ -31,9 +31,9 @@ import {
 } from './world/daynight';
 import { createSky } from './world/sky';
 import {
-  TRAIN_FLOOR_Y,
   createSubwayTrain,
   isInsideTrain,
+  resolveTrainCollision,
 } from './world/train';
 import {
   WATER_LEVEL_Y,
@@ -433,23 +433,28 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     if (!cyclePaused) timeOfDay = advanceTime(timeOfDay, dt * 1000);
     const s = sampleDayNight(timeOfDay);
 
+    const wasInTrain =
+      w.preset === 'subway' &&
+      isInsideTrain(player.pos.x, player.pos.y, player.pos.z, train.state.x);
     const trainDx = w.preset === 'subway' ? train.update(dt) : 0;
     const boatDelta = w.preset === 'harbor' ? harborProps.update(dt, s.daylight) : null;
     player.update(dt);
-    if (
-      w.preset === 'subway' &&
-      isInsideTrain(player.pos.x, player.pos.y, player.pos.z, train.state.x)
-    ) {
-      if (!player.fly && player.pos.y <= TRAIN_FLOOR_Y && player.vel.y <= 0) {
-        player.pos.y = TRAIN_FLOOR_Y;
-        player.vel.y = 0;
-        player.onGround = true;
-      }
-      player.pos.x += trainDx;
-      camera.position.x += trainDx;
-      if (player.pos.y === TRAIN_FLOOR_Y) {
-        camera.position.y = player.pos.y + EYE_HEIGHT;
-      }
+    if (w.preset === 'subway') {
+      const prevX = player.pos.x;
+      const prevY = player.pos.y;
+      const prevZ = player.pos.z;
+      const res = resolveTrainCollision(
+        wasInTrain,
+        player.pos,
+        player.vel,
+        train.state,
+        trainDx,
+        player.fly,
+      );
+      if (res.onGround) player.onGround = true;
+      camera.position.x += player.pos.x - prevX;
+      camera.position.y += player.pos.y - prevY;
+      camera.position.z += player.pos.z - prevZ;
     }
     if (
       boatDelta &&
