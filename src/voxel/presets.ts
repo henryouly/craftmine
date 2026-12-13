@@ -373,9 +373,12 @@ export function generateHarborWorld(): VoxelStore {
       }
     }
   }
-  // Hatch opening from spiral stairs up onto the lantern floor
+  // Hatch opening from spiral stairs up onto the lantern floor & observation balcony:
+  // Clear y=38 above the top 3 steps (y=35 at [0,-1], y=36 at [1,-1], y=37 at [1,0])
+  // so the player never bumps their head climbing into the lantern room.
+  store.set(LX, 38, LZ - 1, AIR);
+  store.set(LX + 1, 38, LZ - 1, AIR);
   store.set(LX + 1, 38, LZ, AIR);
-  store.set(LX + 1, 38, LZ + 1, AIR);
 
   // 360-degree glass lantern room (y=39..41) with glowing beacon core
   for (let y = 39; y <= 41; y++) {
@@ -390,9 +393,8 @@ export function generateHarborWorld(): VoxelStore {
       }
     }
   }
-  // Open doorway out onto the observation balcony on the east side
-  store.set(LX + 2, 39, LZ, AIR);
-  store.set(LX + 2, 40, LZ, AIR);
+  // Wide open doorway out onto the observation balcony on the east side
+  fillBox(store, LX + 2, 39, LZ, LX + 2, 41, LZ + 1, AIR);
   // Warm beacon lamp core
   fillBox(store, LX, 39, LZ, LX, 41, LZ, SAND);
 

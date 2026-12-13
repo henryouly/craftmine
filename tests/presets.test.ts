@@ -121,6 +121,31 @@ describe('world presets', () => {
     expect(s.get(44, 40, 64)).toBe(6); // warm sand beacon core
     expect(s.get(44, 42, 64)).toBe(9); // brick roof cap
 
+    // Every spiral stair step (y=21..37) must have >=2 blocks of open air headroom,
+    // and the top step (45, 37, 64) must lead unobstructed out onto the observation balcony (46..47, 38, 64).
+    const stairOffsets: [number, number][] = [
+      [1, 0],
+      [1, 1],
+      [0, 1],
+      [-1, 1],
+      [-1, 0],
+      [-1, -1],
+      [0, -1],
+      [1, -1],
+    ];
+    for (let y = 21; y <= 37; y++) {
+      const [dx, dz] = stairOffsets[(y - 21) % stairOffsets.length];
+      expect(s.get(44 + dx, y, 64 + dz)).toBe(7); // planks step
+      expect(s.get(44 + dx, y + 1, 64 + dz)).toBe(0);
+      expect(s.get(44 + dx, y + 2, 64 + dz)).toBe(0);
+    }
+    // Balcony doorway & observation gallery floor
+    for (const bx of [46, 47]) {
+      expect(s.isSolid(bx, 38, 64)).toBe(true);
+      expect(s.get(bx, 39, 64)).toBe(0);
+      expect(s.get(bx, 40, 64)).toBe(0);
+    }
+
     // Sailboat orbits cleanly at BOAT_ORBIT_RADIUS and builds valid 3D mesh
     const boat = createBoatState();
     stepBoat(boat, 2.5);

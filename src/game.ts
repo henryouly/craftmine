@@ -35,7 +35,7 @@ import {
   createSubwayTrain,
   isInsideTrain,
 } from './world/train';
-import { createHarborProps } from './world/harbor';
+import { WATER_LEVEL_Y, createHarborProps } from './world/harbor';
 
 export const REACH = 8;
 export const REPEAT_MS = 200;
@@ -237,6 +237,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   // Dynamic ocean plane + cruising sailboat (active only in the 'harbor' preset).
   const harborProps = createHarborProps(scene, material);
   harborProps.setActive(preset === 'harbor');
+  player.waterLevel = preset === 'harbor' ? WATER_LEVEL_Y : null;
 
   function respawnForPreset(nextPreset: WorldPresetId): void {
     const sp = getPresetSpawn(nextPreset, store);
@@ -245,6 +246,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     player.yaw = sp.yaw;
     player.pitch = 0;
     player.fly = false;
+    player.waterLevel = nextPreset === 'harbor' ? WATER_LEVEL_Y : null;
     train.setActive(nextPreset === 'subway');
     if (nextPreset === 'subway') train.reset();
     harborProps.setActive(nextPreset === 'harbor');
@@ -489,8 +491,18 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       sun.intensity = s.sunIntensity;
       sun.color.setRGB(s.sunColor[0] / 255, s.sunColor[1] / 255, s.sunColor[2] / 255);
       hemi.intensity = s.hemiIntensity;
-      bg.setRGB(s.sky[0] / 255, s.sky[1] / 255, s.sky[2] / 255);
-      fog.color.copy(bg);
+      if (w.preset === 'harbor' && camera.position.y < WATER_LEVEL_Y) {
+        const d = 0.35 + 0.65 * s.daylight;
+        bg.setRGB((16 * d) / 255, (62 * d) / 255, (104 * d) / 255);
+        fog.color.copy(bg);
+        fog.near = 2;
+        fog.far = 34;
+      } else {
+        bg.setRGB(s.sky[0] / 255, s.sky[1] / 255, s.sky[2] / 255);
+        fog.color.copy(bg);
+        fog.near = 60;
+        fog.far = 180;
+      }
       sky.update(timeOfDay);
       viewmodel.setLighting(s.sunColor, s.sunIntensity, s.hemiIntensity);
       if (w.preset === 'harbor') harborProps.update(dt, s.daylight);

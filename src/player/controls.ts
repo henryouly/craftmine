@@ -26,6 +26,8 @@ export class PlayerController {
   onGround = false;
   fly = false;
   sensitivity = 0.0025;
+  /** Optional ocean surface height; enables gentle buoyancy and Space swimming below it. */
+  waterLevel: number | null = null;
   walkBob: WalkBobState = createWalkBobState();
   private keys = new Set<string>();
 
@@ -79,10 +81,12 @@ export class PlayerController {
   update(dt: number): void {
     if (dt > 0) {
       const k = this.keys;
+      const inWater = this.waterLevel !== null && this.pos.y < this.waterLevel - 0.25;
       const fwd = (k.has('KeyW') ? 1 : 0) - (k.has('KeyS') ? 1 : 0);
       const strafe = (k.has('KeyD') ? 1 : 0) - (k.has('KeyA') ? 1 : 0);
       const sprint = k.has('ControlLeft') || k.has('ControlRight');
-      const speed = this.fly ? FLY_SPEED : sprint ? SPRINT_SPEED : WALK_SPEED;
+      const baseSpeed = this.fly ? FLY_SPEED : sprint ? SPRINT_SPEED : WALK_SPEED;
+      const speed = !this.fly && inWater ? baseSpeed * 0.72 : baseSpeed;
 
       const sin = Math.sin(this.yaw);
       const cos = Math.cos(this.yaw);
@@ -101,6 +105,14 @@ export class PlayerController {
           (k.has('Space') ? 1 : 0) -
           (k.has('ShiftLeft') || k.has('ShiftRight') ? 1 : 0);
         this.vel.y = up * speed;
+      } else if (inWater) {
+        // Gentle water drag & swimming: hold Space to rise to the surface.
+        if (k.has('Space')) {
+          this.vel.y = 4.8;
+        } else {
+          this.vel.y -= GRAVITY * 0.22 * dt;
+          if (this.vel.y < -2.6) this.vel.y = -2.6;
+        }
       } else {
         this.vel.y -= GRAVITY * dt;
         if (k.has('Space') && this.onGround) this.vel.y = JUMP_VELOCITY;

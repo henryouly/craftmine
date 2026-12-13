@@ -201,7 +201,7 @@ export function buildBoatGeometry(): THREE.BufferGeometry {
           const [u0, v0, u1, v1] = tileUV(tile);
           const base = positions.length / 3;
           for (const [cx, cy, cz] of f.corners) {
-            positions.push(x + cx - SX / 2, y + cy - 0.6, z + cz - SZ / 2);
+            positions.push(x + cx - SX / 2, y + cy - 1.1, z + cz - SZ / 2);
             normals.push(f.dir[0], f.dir[1], f.dir[2]);
             colors.push(f.shade, f.shade, f.shade);
           }
@@ -235,13 +235,15 @@ export function createHarborProps(scene: THREE.Scene, blockMaterial: THREE.Mater
   group.visible = false;
 
   // Translucent coastal ocean plane spanning the entire 128x128 world.
+  // DoubleSide ensures the water surface remains visible when swimming underwater.
   const waterGeom = new THREE.PlaneGeometry(128, 128);
   waterGeom.rotateX(-Math.PI / 2);
   const waterMat = new THREE.MeshLambertMaterial({
     color: 0x2679b8,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.74,
     depthWrite: false,
+    side: THREE.DoubleSide,
   });
   const waterMesh = new THREE.Mesh(waterGeom, waterMat);
   waterMesh.position.set(64, WATER_LEVEL_Y, 64);
