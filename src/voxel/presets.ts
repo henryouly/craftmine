@@ -3,7 +3,7 @@
 import { HEIGHT, SIZE, VoxelStore } from './store';
 import { generate } from './worldgen';
 
-export type WorldPresetId = 'terrain' | 'subway' | 'flat';
+export type WorldPresetId = 'terrain' | 'subway' | 'harbor' | 'flat';
 
 export interface WorldPresetInfo {
   id: WorldPresetId;
@@ -13,11 +13,12 @@ export interface WorldPresetInfo {
 export const WORLD_PRESETS: readonly WorldPresetInfo[] = [
   { id: 'terrain', label: 'Wilderness (Seeded)' },
   { id: 'subway', label: 'Subway Station' },
+  { id: 'harbor', label: 'Harbor & Lighthouse' },
   { id: 'flat', label: 'Superflat' },
 ] as const;
 
 export function isWorldPresetId(v: unknown): v is WorldPresetId {
-  return v === 'terrain' || v === 'subway' || v === 'flat';
+  return v === 'terrain' || v === 'subway' || v === 'harbor' || v === 'flat';
 }
 
 // Block ids: 0 air, 1 grass, 2 dirt, 3 stone, 4 log, 5 leaves,
@@ -252,11 +253,253 @@ export function generateSubwayWorld(): VoxelStore {
   return store;
 }
 
+/**
+ * Generate a Harbor & Lighthouse coastal island world:
+ * - Sandy seabed (y=11) beneath the translucent ocean plane (y=14.6 in harbor.ts)
+ * - Central coastal island with sandy beaches, grassy headland, and coastal trees
+ * - Towering striped brick & stone lighthouse (y=20..44) with walkable interior
+ *   spiral staircase, 360-degree glass lantern room, and observation balcony
+ * - Lighthouse keeper's cottage, stone quay, wooden T-pier on pilings, boathouse,
+ *   and stone breakwater sheltering the harbor basin
+ */
+export function generateHarborWorld(): VoxelStore {
+  const store = new VoxelStore(SIZE, HEIGHT, SIZE);
+
+  const SEABED_Y = 11;
+  const PIER_Y = 16;
+
+  // 1. Bedrock + stone + sandy seabed across the whole ocean floor.
+  fillBox(store, 0, 0, 0, SIZE - 1, 0, SIZE - 1, BEDROCK);
+  fillBox(store, 0, 1, 0, SIZE - 1, SEABED_Y - 2, SIZE - 1, STONE);
+  fillBox(store, 0, SEABED_Y - 1, 0, SIZE - 1, SEABED_Y, SIZE - 1, SAND);
+
+  // 2. Sculpt the central coastal island (centered near x=55, z=64).
+  const heights = new Int16Array(SIZE * SIZE);
+  for (let z = 0; z < SIZE; z++) {
+    for (let x = 0; x < SIZE; x++) {
+      const dx = (x - 55) / 1.15;
+      const dz = (z - 64) / 0.96;
+      const coastWarp = Math.sin(x * 0.14) * 2.0 + Math.cos(z * 0.15) * 2.0;
+      const dist = Math.hypot(dx, dz) + coastWarp;
+      let h = SEABED_Y;
+      if (dist < 28) {
+        const t = Math.max(0, 1 - dist / 28);
+        // Gentle rise from seabed up to sandy beach (y=15..16) and grassy hills (y=17..20)
+        const westBoost = x < 54 ? Math.max(0, 1 - Math.hypot(x - 44, z - 64) / 16) * 3.5 : 0;
+        h = Math.round(SEABED_Y + t * 7.5 + westBoost);
+      }
+      // Flatten the western lighthouse headland plateau around (44, 64) at y=20.
+      if (Math.hypot(x - 44, z - 64) <= 6.5) {
+        h = 20;
+      }
+      heights[x + z * SIZE] = h;
+      if (h > SEABED_Y) {
+        for (let y = SEABED_Y + 1; y <= h; y++) {
+          let id: number;
+          if (h <= 16) {
+            id = SAND; // coastal beach
+          } else if (y === h) {
+            id = GRASS;
+          } else if (y >= h - 2) {
+            id = DIRT;
+          } else {
+            id = STONE;
+          }
+          store.set(x, y, z, id);
+        }
+      }
+    }
+  }
+
+  // 3. Towering striped Brick & Stone Lighthouse at (cx=44, cz=64), y=20..44.
+  const LX = 44;
+  const LZ = 64;
+  const LH_BASE = 20;
+  // Stone plinth foundation
+  for (let dz = -4; dz <= 4; dz++) {
+    for (let dx = -4; dx <= 4; dx++) {
+      if (dx * dx + dz * dz <= 17) {
+        fillBox(store, LX + dx, LH_BASE - 2, LZ + dz, LX + dx, LH_BASE, LZ + dz, STONE);
+      }
+    }
+  }
+  // Hollow striped shaft (y=21..37)
+  for (let y = LH_BASE + 1; y <= 37; y++) {
+    const stripe = Math.floor((y - (LH_BASE + 1)) / 3) % 2 === 0 ? BRICK : STONE;
+    for (let dz = -3; dz <= 3; dz++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const r2 = dx * dx + dz * dz;
+        if (r2 <= 13 && r2 >= 5) {
+          store.set(LX + dx, y, LZ + dz, stripe);
+        } else if (r2 < 5) {
+          store.set(LX + dx, y, LZ + dz, AIR);
+        }
+      }
+    }
+    // Central log column + spiral wooden stairs climbing around it
+    store.set(LX, y, LZ, LOG);
+    const stairOffsets: [number, number][] = [
+      [1, 0],
+      [1, 1],
+      [0, 1],
+      [-1, 1],
+      [-1, 0],
+      [-1, -1],
+      [0, -1],
+      [1, -1],
+    ];
+    const [sx, sz] = stairOffsets[(y - (LH_BASE + 1)) % stairOffsets.length];
+    store.set(LX + sx, y, LZ + sz, PLANKS);
+    // Small coastal lookout windows on alternating bands
+    if (y === 25 || y === 31) {
+      store.set(LX + 3, y, LZ, GLASS);
+      store.set(LX - 3, y, LZ, GLASS);
+      store.set(LX, y, LZ + 3, GLASS);
+      store.set(LX, y, LZ - 3, GLASS);
+    }
+  }
+  // Open east doorway at ground level (facing the cottage & harbor pier)
+  fillBox(store, LX + 2, LH_BASE + 1, LZ, LX + 4, LH_BASE + 3, LZ, AIR);
+
+  // Observation gallery deck at y=38 with corner parapet posts
+  for (let dz = -4; dz <= 4; dz++) {
+    for (let dx = -4; dx <= 4; dx++) {
+      const r2 = dx * dx + dz * dz;
+      if (r2 <= 18) {
+        store.set(LX + dx, 38, LZ + dz, STONE);
+        if (r2 >= 13 && (dx === 0 || dz === 0 || Math.abs(dx) === Math.abs(dz))) {
+          store.set(LX + dx, 39, LZ + dz, LOG);
+        }
+      }
+    }
+  }
+  // Hatch opening from spiral stairs up onto the lantern floor & observation balcony:
+  // Clear y=38 above the top 3 steps (y=35 at [0,-1], y=36 at [1,-1], y=37 at [1,0])
+  // so the player never bumps their head climbing into the lantern room.
+  store.set(LX, 38, LZ - 1, AIR);
+  store.set(LX + 1, 38, LZ - 1, AIR);
+  store.set(LX + 1, 38, LZ, AIR);
+
+  // 360-degree glass lantern room (y=39..41) with glowing beacon core
+  for (let y = 39; y <= 41; y++) {
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const r2 = dx * dx + dz * dz;
+        if (r2 <= 8 && r2 >= 4) {
+          store.set(LX + dx, y, LZ + dz, GLASS);
+        } else if (r2 < 4) {
+          store.set(LX + dx, y, LZ + dz, AIR);
+        }
+      }
+    }
+  }
+  // Wide open doorway out onto the observation balcony on the east side
+  fillBox(store, LX + 2, 39, LZ, LX + 2, 41, LZ + 1, AIR);
+  // Warm beacon lamp core
+  fillBox(store, LX, 39, LZ, LX, 41, LZ, SAND);
+
+  // Conical red-brick lighthouse cap (y=42..44)
+  for (let dz = -3; dz <= 3; dz++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      if (dx * dx + dz * dz <= 10) store.set(LX + dx, 42, LZ + dz, BRICK);
+    }
+  }
+  for (let dz = -2; dz <= 2; dz++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      if (dx * dx + dz * dz <= 4) store.set(LX + dx, 43, LZ + dz, BRICK);
+    }
+  }
+  store.set(LX, 44, LZ, LOG);
+
+  // 4. Lighthouse Keeper's Cottage (x=53..61, z=54..60, floor y=18).
+  const COTTAGE_Y = 18;
+  fillBox(store, 53, SEABED_Y + 1, 54, 61, COTTAGE_Y, 60, STONE);
+  fillBox(store, 53, COTTAGE_Y + 1, 54, 61, COTTAGE_Y + 3, 60, PLANKS);
+  fillBox(store, 54, COTTAGE_Y + 1, 55, 60, COTTAGE_Y + 3, 59, AIR);
+  // Corner logs, windows, doorway, and pitched brick roof
+  for (const cx of [53, 61]) {
+    for (const cz of [54, 60]) {
+      fillBox(store, cx, COTTAGE_Y + 1, cz, cx, COTTAGE_Y + 3, cz, LOG);
+    }
+  }
+  fillBox(store, 55, COTTAGE_Y + 2, 60, 56, COTTAGE_Y + 2, 60, GLASS);
+  fillBox(store, 59, COTTAGE_Y + 2, 60, 59, COTTAGE_Y + 2, 60, GLASS);
+  fillBox(store, 55, COTTAGE_Y + 2, 54, 59, COTTAGE_Y + 2, 54, GLASS);
+  fillBox(store, 57, COTTAGE_Y + 1, 60, 57, COTTAGE_Y + 2, 60, AIR); // open door
+  fillBox(store, 52, COTTAGE_Y + 4, 53, 62, COTTAGE_Y + 4, 61, BRICK);
+  fillBox(store, 53, COTTAGE_Y + 5, 54, 61, COTTAGE_Y + 5, 60, BRICK);
+  fillBox(store, 54, COTTAGE_Y + 6, 56, 60, COTTAGE_Y + 6, 58, BRICK);
+
+  // 5. Stone Harbor Quay + Wooden Pier & T-Dock (deck y=16).
+  fillBox(store, 68, SEABED_Y + 1, 56, 76, PIER_Y, 74, STONE);
+  fillBox(store, 68, PIER_Y + 1, 56, 76, PIER_Y + 6, 74, AIR);
+  // Stone steps connecting quay up to the island interior (x=66..67)
+  fillBox(store, 66, PIER_Y, 62, 67, PIER_Y + 1, 66, STONE);
+
+  // Main wooden boardwalk pier extending east into the bay (x=77..100, z=62..66)
+  fillBox(store, 77, PIER_Y, 62, 100, PIER_Y, 66, PLANKS);
+  // T-shaped finger pier at the end (x=96..100, z=54..74)
+  fillBox(store, 96, PIER_Y, 54, 100, PIER_Y, 74, PLANKS);
+  // Support pilings down to seabed + mooring bollards along the pier
+  for (let px = 78; px <= 100; px += 4) {
+    fillBox(store, px, SEABED_Y, 62, px, PIER_Y, 62, LOG);
+    fillBox(store, px, SEABED_Y, 66, px, PIER_Y, 66, LOG);
+    if (px % 8 === 2) {
+      store.set(px, PIER_Y + 1, 62, LOG);
+      store.set(px, PIER_Y + 1, 66, LOG);
+    }
+  }
+  for (const pz of [54, 58, 70, 74]) {
+    fillBox(store, 96, SEABED_Y, pz, 96, PIER_Y, pz, LOG);
+    fillBox(store, 100, SEABED_Y, pz, 100, PIER_Y, pz, LOG);
+  }
+  store.set(100, PIER_Y + 1, 54, LOG);
+  store.set(100, PIER_Y + 1, 74, LOG);
+
+  // 6. Harbor Boathouse on the south quay (x=64..73, z=72..78).
+  fillBox(store, 64, SEABED_Y + 1, 72, 73, PIER_Y, 78, STONE);
+  fillBox(store, 64, PIER_Y + 1, 72, 73, PIER_Y + 1, 78, BRICK);
+  fillBox(store, 64, PIER_Y + 2, 72, 73, PIER_Y + 3, 78, PLANKS);
+  fillBox(store, 65, PIER_Y + 1, 73, 72, PIER_Y + 3, 77, AIR);
+  fillBox(store, 67, PIER_Y + 1, 72, 70, PIER_Y + 3, 72, AIR); // wide dockside doors
+  fillBox(store, 66, PIER_Y + 2, 78, 71, PIER_Y + 2, 78, GLASS);
+  fillBox(store, 63, PIER_Y + 4, 71, 74, PIER_Y + 4, 79, STONE);
+
+  // 7. Stone Breakwater sheltering the south harbor basin (z=82..84, x=70..102).
+  fillBox(store, 70, SEABED_Y, 82, 102, PIER_Y + 1, 84, STONE);
+  // Mini harbor entrance beacon at the tip of the breakwater
+  fillBox(store, 101, PIER_Y + 2, 83, 102, PIER_Y + 3, 83, BRICK);
+  store.set(102, PIER_Y + 4, 83, GLASS);
+  store.set(102, PIER_Y + 5, 83, BRICK);
+
+  // 8. Coastal trees on the grassy hillsides (kept clear of buildings & lighthouse).
+  const coastalTrees: [number, number][] = [
+    [34, 52],
+    [40, 48],
+    [52, 46],
+    [62, 48],
+    [35, 76],
+    [44, 79],
+    [54, 75],
+    [48, 50],
+  ];
+  for (const [tx, tz] of coastalTrees) {
+    const gh = heights[tx + tz * SIZE];
+    if (gh >= 17 && store.get(tx, gh, tz) === GRASS) {
+      plantParkTree(store, tx, gh, tz);
+    }
+  }
+
+  return store;
+}
+
 /** Generate a world for the given preset and seed. Deterministic. */
 export function generateWorld(preset: WorldPresetId, seed: number): VoxelStore {
   switch (preset) {
     case 'subway':
       return generateSubwayWorld();
+    case 'harbor':
+      return generateHarborWorld();
     case 'flat':
       return generateFlatWorld();
     case 'terrain':
@@ -287,6 +530,10 @@ export function getPresetSpawn(preset: WorldPresetId, store: VoxelStore): SpawnP
       // Stand on West Station's central platform (floor y=15) looking east-northeast
       // toward the boarding shuttle train on the north track and the eastbound tunnel.
       return { x: 27.5, y: 16.5, z: 64.5, yaw: -Math.PI / 2 + 0.32 };
+    case 'harbor':
+      // Stand on the wooden harbor pier looking west toward the sandy beach,
+      // keeper's cottage, boathouse, and the towering striped lighthouse.
+      return { x: 88.5, y: 17.5, z: 64.5, yaw: Math.PI / 2 - 0.08 };
     case 'flat':
       return { x: 64.5, y: 19.5, z: 64.5, yaw: 0 };
     case 'terrain':
