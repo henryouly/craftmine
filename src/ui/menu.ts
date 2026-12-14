@@ -65,8 +65,14 @@ export function initMenu(world: World): void {
 
   const playBtn = document.getElementById('playBtn');
   const resumeBtn = document.getElementById('resumeBtn');
+  const startTitle = document.getElementById('startTitle');
+  const startNotice = document.getElementById('startNotice');
+  const startPresetLabel = document.getElementById('startPresetLabel');
   const startPresetSelect = document.getElementById('startPresetSelect') as HTMLSelectElement | null;
   const presetSelect = document.getElementById('presetSelect') as HTMLSelectElement | null;
+  const shareBtn = document.getElementById('shareBtn');
+  const saveLocalBtn = document.getElementById('saveLocalBtn');
+  const shareStatus = document.getElementById('shareStatus');
   const seedInput = document.getElementById('seedInput') as HTMLInputElement | null;
   const regenBtn = document.getElementById('regenBtn');
   const exportBtn = document.getElementById('exportBtn');
@@ -78,11 +84,37 @@ export function initMenu(world: World): void {
   const midnightBtn = document.getElementById('midnightBtn');
   const cycleBox = document.getElementById('cycleBox') as HTMLInputElement | null;
 
+  const setShareStatus = (msg: string, warn = false): void => {
+    if (!shareStatus) return;
+    shareStatus.textContent = msg;
+    shareStatus.classList.toggle('warn', warn);
+    shareStatus.classList.toggle('hidden', msg === '');
+  };
+
+  const syncSharedUi = (): void => {
+    if (world.isShared()) {
+      if (startTitle) startTitle.textContent = 'Shared World';
+      startPresetLabel?.classList.add('hidden');
+      saveLocalBtn?.classList.remove('hidden');
+    } else {
+      if (startTitle) startTitle.textContent = 'Craftmine';
+      startPresetLabel?.classList.remove('hidden');
+      saveLocalBtn?.classList.add('hidden');
+    }
+  };
+
+  if (world.shareError && startNotice) {
+    startNotice.textContent = world.shareError;
+    startNotice.classList.add('warn');
+    startNotice.classList.remove('hidden');
+  }
+
   const syncPresets = (preset: WorldPresetId): void => {
     if (startPresetSelect) startPresetSelect.value = preset;
     if (presetSelect) presetSelect.value = preset;
   };
   syncPresets(world.preset);
+  syncSharedUi();
   if (seedInput) seedInput.value = String(world.seed);
 
   const applyPreset = (raw: string): void => {
@@ -90,10 +122,61 @@ export function initMenu(world: World): void {
     const seed = Number(seedInput?.value ?? world.seed);
     world.regen(Number.isFinite(seed) ? Math.floor(seed) : world.seed, raw);
     syncPresets(world.preset);
+    syncSharedUi();
+    setShareStatus('');
   };
 
   startPresetSelect?.addEventListener('change', () => applyPreset(startPresetSelect.value));
   presetSelect?.addEventListener('change', () => applyPreset(presetSelect.value));
+
+  shareBtn?.addEventListener('click', () => {
+    void world.createShareUrl().then(async (res) => {
+      if (!res.ok) {
+        const kb = Math.ceil(res.length / 1024);
+        const limitKb = Math.round(res.limit / 1024);
+        setShareStatus(
+          `World too large for URL (${kb} KB > ${limitKb} KB). Use Export JSON instead.`,
+          true,
+        );
+        return;
+      }
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(res.url);
+          copied = true;
+        }
+      } catch {
+        // Fallback below.
+      }
+      if (!copied) {
+        const ta = document.createElement('textarea');
+        ta.value = res.url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          copied = document.execCommand('copy');
+        } catch {
+          copied = false;
+        }
+        document.body.removeChild(ta);
+      }
+      if (copied) {
+        setShareStatus(`Copied! (${res.blockCount} edited blocks)`);
+      } else {
+        setShareStatus(`Share URL ready (${res.blockCount} blocks). Copy from address bar.`, true);
+        history.replaceState(null, '', res.url);
+      }
+    });
+  });
+
+  saveLocalBtn?.addEventListener('click', () => {
+    world.saveToLocal();
+    syncSharedUi();
+    setShareStatus('Saved to local storage!');
+  });
 
   playBtn?.addEventListener('click', () => {
     startEl.classList.add('hidden');
@@ -107,6 +190,8 @@ export function initMenu(world: World): void {
     if (Number.isFinite(seed)) {
       world.regen(Math.floor(seed), nextPreset);
       syncPresets(world.preset);
+      syncSharedUi();
+      setShareStatus('');
     }
   });
   exportBtn?.addEventListener('click', () => {
