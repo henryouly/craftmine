@@ -13,8 +13,9 @@
     <div id="help" class="hidden"></div>
     <div id="startOverlay" class="overlay">
       <div class="card">
-        <h1>Craftmine</h1>
-        <label>Preset
+        <h1 id="startTitle">Craftmine</h1>
+        <p id="startNotice" class="notice hidden"></p>
+        <label id="startPresetLabel">Preset
           <select id="startPresetSelect">
             <option value="terrain">Wilderness (Seeded)</option>
             <option value="subway">Subway Station</option>
@@ -29,6 +30,9 @@
       <div class="card">
         <h1>Paused</h1>
         <button id="resumeBtn">Resume</button>
+        <button id="shareBtn">Copy Share Link</button>
+        <button id="saveLocalBtn" class="hidden">Save to Local</button>
+        <p id="shareStatus" class="notice hidden"></p>
         <label>Preset
           <select id="presetSelect">
             <option value="terrain">Wilderness (Seeded)</option>

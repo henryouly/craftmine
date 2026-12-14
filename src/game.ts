@@ -22,6 +22,12 @@ import {
   saveGame,
 } from './save/storage';
 import {
+  buildShareUrl,
+  decodeSharePayload,
+  extractShareToken,
+  type BuildShareUrlResult,
+} from './save/share';
+import {
   advanceTime,
   formatTime,
   normalizeTime,
@@ -65,6 +71,11 @@ export interface World {
   getTime: () => number;
   setTime: (t: number) => void;
   setCyclePaused: (paused: boolean) => void;
+  /** Shared URL sandbox state & actions. */
+  isShared: () => boolean;
+  shareError: string | null;
+  createShareUrl: () => Promise<BuildShareUrlResult>;
+  saveToLocal: () => void;
 }
 
 let world: World | null = null;
@@ -173,17 +184,31 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     side: THREE.FrontSide,
   });
 
-  const saved = loadGame();
-  const seed = saved?.seed ?? 1337;
-  const preset: WorldPresetId = saved?.preset ?? 'terrain';
-  // Day/night clock: resume saved time, otherwise start in the morning.
-  let timeOfDay = normalizeTime(saved?.time ?? 0.1);
+  const shareToken = extractShareToken(window.location.hash);
+  let sharedMode = false;
+  let shareError: string | null = null;
+  let sharedPayload = null as Awaited<ReturnType<typeof decodeSharePayload>>;
+  if (shareToken !== null) {
+    sharedPayload = await decodeSharePayload(shareToken);
+    if (sharedPayload) {
+      sharedMode = true;
+    } else {
+      shareError = 'Share link is invalid or corrupted. Loaded local world instead.';
+    }
+  }
+
+  const saved = sharedPayload ? null : loadGame();
+  const seed = sharedPayload?.seed ?? saved?.seed ?? 1337;
+  const preset: WorldPresetId = sharedPayload?.preset ?? saved?.preset ?? 'terrain';
+  // Day/night clock: resume shared or saved time, otherwise start in the morning.
+  let timeOfDay = normalizeTime(sharedPayload?.time ?? saved?.time ?? 0.1);
   let cyclePaused = false;
   const store = generateWorld(preset, seed);
   // Pristine snapshot for diff-based saves. Edits only touch `store`,
   // so diffing against this stays correct between regens.
   let base = generateWorld(preset, seed);
-  if (saved) applyDiff(store, saved.diff);
+  if (sharedPayload) applyDiff(store, sharedPayload.diff);
+  else if (saved) applyDiff(store, saved.diff);
   const chunks = new ChunkManager();
 
   let dirtySinceSave = false;
@@ -199,15 +224,21 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   }
   rewireChunks();
 
-  // FPS player spawned at the preset's landing point.
+  // FPS player spawned at shared viewpoint or the preset's landing point.
   const initialSpawn = getPresetSpawn(preset, store);
+  const startPose = sharedPayload?.pose;
   const player = new PlayerController(
     canvas,
     camera,
     store,
-    new THREE.Vector3(initialSpawn.x, initialSpawn.y, initialSpawn.z),
+    new THREE.Vector3(
+      startPose ? startPose.x : initialSpawn.x,
+      startPose ? startPose.y : initialSpawn.y,
+      startPose ? startPose.z : initialSpawn.z,
+    ),
   );
-  player.yaw = initialSpawn.yaw;
+  player.yaw = startPose ? startPose.yaw : initialSpawn.yaw;
+  player.pitch = startPose ? startPose.pitch : 0;
 
   canvas.addEventListener('click', () => {
     try {
@@ -244,6 +275,12 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   harborProps.setActive(preset === 'harbor');
   player.waterLevel = preset === 'harbor' ? WATER_LEVEL_Y : null;
 
+  function clearShareHash(): void {
+    if (extractShareToken(window.location.hash) !== null) {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }
+
   function respawnForPreset(nextPreset: WorldPresetId): void {
     const sp = getPresetSpawn(nextPreset, store);
     player.pos.set(sp.x, sp.y, sp.z);
@@ -270,6 +307,29 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     player,
     viewmodel,
     selectedBlock: 1,
+    shareError,
+    isShared: () => sharedMode,
+    createShareUrl: () =>
+      buildShareUrl(window.location.href, {
+        preset: w.preset,
+        seed: w.seed,
+        time: timeOfDay,
+        diff: collectDiff(base, store),
+        pose: {
+          x: player.pos.x,
+          y: player.pos.y,
+          z: player.pos.z,
+          yaw: player.yaw,
+          pitch: player.pitch,
+        },
+      }),
+    saveToLocal: () => {
+      sharedMode = false;
+      clearShareHash();
+      saveGame(w.seed, store, base, timeOfDay, w.preset);
+      dirtySinceSave = false;
+      lastSaveAt = performance.now();
+    },
     getTime: () => timeOfDay,
     setTime: (t: number) => {
       timeOfDay = normalizeTime(t);
@@ -278,6 +338,8 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       cyclePaused = paused;
     },
     regen: (nextSeed: number, nextPreset?: WorldPresetId) => {
+      sharedMode = false;
+      clearShareHash();
       const targetPreset = nextPreset ?? w.preset;
       const fresh = generateWorld(targetPreset, nextSeed);
       store.data.set(fresh.data);
@@ -293,9 +355,11 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
   };
 
   window.addEventListener('craftmine:export', () => {
-    saveGame(w.seed, store, base, timeOfDay, w.preset);
-    dirtySinceSave = false;
-    lastSaveAt = performance.now();
+    if (!sharedMode) {
+      saveGame(w.seed, store, base, timeOfDay, w.preset);
+      dirtySinceSave = false;
+      lastSaveAt = performance.now();
+    }
     const payload = JSON.stringify({
       seed: w.seed,
       preset: w.preset,
@@ -315,6 +379,8 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     if (typeof text !== 'string') return;
     const parsed = parseSave(text);
     if (!parsed) return;
+    sharedMode = false;
+    clearShareHash();
     timeOfDay = normalizeTime(parsed.time ?? timeOfDay);
     const nextPreset: WorldPresetId = parsed.preset ?? 'terrain';
     const fresh = generateWorld(nextPreset, parsed.seed);
@@ -333,7 +399,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     const t = (e as CustomEvent<number>).detail;
     if (typeof t === 'number') {
       timeOfDay = normalizeTime(t);
-      saveGame(w.seed, store, base, timeOfDay, w.preset);
+      if (!sharedMode) saveGame(w.seed, store, base, timeOfDay, w.preset);
     }
   }) as EventListener);
   window.addEventListener('craftmine:toggle-cycle', ((e: Event) => {
@@ -341,7 +407,7 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
     if (typeof paused === 'boolean') cyclePaused = paused;
   }) as EventListener);
   window.addEventListener('beforeunload', () => {
-    if (dirtySinceSave) saveGame(w.seed, store, base, timeOfDay, w.preset);
+    if (!sharedMode && dirtySinceSave) saveGame(w.seed, store, base, timeOfDay, w.preset);
   });
 
   initHotbar();
@@ -508,9 +574,9 @@ export async function startGame(canvas: HTMLCanvasElement): Promise<World> {
       highlight.visible = false;
     }
 
-    // Debounced autosave: at most once per second, only after edits.
+    // Debounced autosave: at most once per second, only after edits (disabled in shared sandbox mode).
     // (Clock time is saved on set-time events, so the 1s loop skips it.)
-    if (dirtySinceSave && now - lastSaveAt > 1000) {
+    if (!sharedMode && dirtySinceSave && now - lastSaveAt > 1000) {
       saveGame(w.seed, store, base, timeOfDay, w.preset);
       dirtySinceSave = false;
       lastSaveAt = now;
